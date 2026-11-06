@@ -1,9 +1,29 @@
 import React from 'react';
 import { isAcwrSufficient, calculateGripBaselineAvg } from '../utils';
 
+export const evaluateBedtime = (sleepStart?: string) => {
+  if (!sleepStart || typeof sleepStart !== 'string' || !sleepStart.includes(':')) {
+    return { isLateBedtime: false, isSlightlyLateBedtime: false };
+  }
+  const [hStr, mStr] = sleepStart.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr) || 0;
+  if (isNaN(h)) {
+    return { isLateBedtime: false, isSlightlyLateBedtime: false };
+  }
+  const totalMinutes = h * 60 + m;
+  // 새벽 2시 이후 (02:00 ~ 06:00 사이) 취침: 심야 취침
+  const isLateBedtime = totalMinutes >= 120 && totalMinutes <= 360;
+  // 01:00 ~ 01:59 사이 취침
+  const isSlightlyLateBedtime = totalMinutes >= 60 && totalMinutes < 120;
+  return { isLateBedtime, isSlightlyLateBedtime };
+};
+
 interface ComprehensiveStatusDashboardProps {
   acwr: number;
   sleep: number;
+  sleepStart?: string;
+  sleepEnd?: string;
   gripLeft: number;
   gripRight: number;
   dailyGripLeft?: number;
@@ -16,6 +36,8 @@ interface ComprehensiveStatusDashboardProps {
 export const generateConditionAnalysis = ({
   acwr,
   sleep,
+  sleepStart = '',
+  sleepEnd = '',
   gripLeft,
   gripRight,
   dailyGripLeft = 0,
@@ -26,6 +48,8 @@ export const generateConditionAnalysis = ({
 }: {
   acwr: number;
   sleep: number;
+  sleepStart?: string;
+  sleepEnd?: string;
   gripLeft: number;
   gripRight: number;
   dailyGripLeft?: number;
@@ -41,71 +65,98 @@ export const generateConditionAnalysis = ({
   const isAcwrAnalyzing = !isAcwrSufficientProp || acwr === 0;
   const acwrStatus = isAcwrAnalyzing ? 'analyzing' : acwr >= 1.5 ? 'danger' : acwr >= 1.3 ? 'warning' : 'normal';
 
-  const minGripChange = Math.min(gripLeft, gripRight);
-  const minDailyGripChange = Math.min(dailyGripLeft, dailyGripRight);
-  const isGripEmpty = isGripEmptyProp !== undefined ? isGripEmptyProp : (gripLeft === 0 && gripRight === 0 && dailyGripLeft === 0 && dailyGripRight === 0);
+  const isGripEmpty = isGripEmptyProp !== undefined
+    ? isGripEmptyProp
+    : (gripLeft === 0 && gripRight === 0 && dailyGripLeft === 0 && dailyGripRight === 0);
+
+  const getHandStatus = (baseChange: number, dailyChange: number) => {
+    if (baseChange <= -10.0) return 'danger';
+    if (baseChange < -5.0 || dailyChange <= -8.0) return 'warning';
+    return 'normal';
+  };
+
+  const leftStatus = isGripEmpty ? 'normal' : getHandStatus(gripLeft, dailyGripLeft);
+  const rightStatus = isGripEmpty ? 'normal' : getHandStatus(gripRight, dailyGripRight);
+
   const gripStatus = isGripEmpty
     ? 'normal'
-    : minGripChange <= -10.0
+    : (leftStatus === 'danger' || rightStatus === 'danger')
       ? 'danger'
-      : (minGripChange < -5.0 || minDailyGripChange <= -8.0)
+      : (leftStatus === 'warning' || rightStatus === 'warning')
         ? 'warning'
         : 'normal';
 
   const isSleepEmpty = sleep === 0;
-  const sleepStatus = isSleepEmpty ? 'normal' : sleep < 6.0 ? 'danger' : sleep < 7.0 ? 'warning' : 'normal';
+  const { isLateBedtime, isSlightlyLateBedtime } = isSleepEmpty
+    ? { isLateBedtime: false, isSlightlyLateBedtime: false }
+    : evaluateBedtime(sleepStart);
+
+  // 총 수면 시간이 7.0h 이상이더라도 새벽 2시 이후(isLateBedtime) 취침 시 warning(주의) 판정
+  const sleepStatus = isSleepEmpty
+    ? 'normal'
+    : sleep < 6.0
+      ? 'danger'
+      : (sleep < 7.0 || isLateBedtime)
+        ? 'warning'
+        : 'normal';
 
   const hasIssue = acwrStatus === 'danger' || acwrStatus === 'warning' ||
                    gripStatus === 'danger' || gripStatus === 'warning' ||
                    sleepStatus === 'danger' || sleepStatus === 'warning';
 
+  const sleepRangeLabel = sleepStart && sleepEnd ? `, ${sleepStart}~${sleepEnd}` : '';
+
   // 1. 모든 지표가 정상이고 ACWR 분석도 완료된 경우 (🟢 최적)
   if (!hasIssue && !isAcwrAnalyzing) {
-    const sleepStr = sleep > 0 ? `${sleep.toFixed(1)}h` : '정상';
+    const sleepStr = sleep > 0 ? `${sleep.toFixed(1)}h${sleepRangeLabel}` : '정상';
     return `수면(${sleepStr})을 통한 육체 회복, 중추신경계, 훈련 부하(ACWR) 지표가 모두 최적의 상태입니다. 부상 위험이 극히 낮으며, 고강도 훈련 소화가 가능한 완벽한 컨디션입니다.`;
   }
 
   // 2. 다른 지표는 정상이지만 ACWR만 분석 중인 경우 (⚪ 분석 중)
   if (!hasIssue && isAcwrAnalyzing) {
-    const sleepStr = sleep > 0 ? `수면(${sleep.toFixed(1)}h) 및 ` : '';
+    const sleepStr = sleep > 0 ? `수면(${sleep.toFixed(1)}h${sleepRangeLabel}) 및 ` : '';
     return `ACWR 기준 부하량 산출을 위한 데이터 수집이 진행 중(21일 미만)입니다. 현재 ${sleepStr}악력 지표는 정상 범위 내에서 양호하게 유지되고 있습니다.`;
   }
 
-  // 3. 지표 중 위험 또는 주의가 포함된 경우 (🔴 / 🟠 / 🟡)
-  let sleepText = '';
-  const isOtherIssue = gripStatus === 'danger' || gripStatus === 'warning' || acwrStatus === 'danger' || acwrStatus === 'warning';
+  // 3. 왼손 / 오른손 개별 악력 상세 진단 문구 생성
+  const isLeftIssue = leftStatus === 'warning' || leftStatus === 'danger';
+  const isRightIssue = rightStatus === 'warning' || rightStatus === 'danger';
 
-  if (sleepStatus === 'normal' && sleep > 0) {
-    // 정상일 때: 다른 지표가 위험/경고/주의일 때만 문장 앞에 추가
-    if (isOtherIssue) {
-      sleepText = `수면(${sleep.toFixed(1)}h)을 통한 기본적인 육체 회복은 정상 범위이나, `;
-    }
-  } else if (sleepStatus === 'warning') {
-    if (isOtherIssue) {
-      sleepText = `최근 수면 시간이 ${sleep.toFixed(1)}h로 다소 부족하여 회복에 주의가 필요하며, `;
+  let gripDetailText = '';
+  if (isLeftIssue && isRightIssue) {
+    // 양손 모두 주의/위험일 때
+    const leftAcuteOnly = gripLeft >= -5.0 && dailyGripLeft <= -8.0;
+    const rightAcuteOnly = gripRight >= -5.0 && dailyGripRight <= -8.0;
+    if (leftAcuteOnly || rightAcuteOnly) {
+      const leftStr = leftAcuteOnly
+        ? `좌 어제 대비 ${dailyGripLeft.toFixed(1)}% 급락(평균 대비 ${gripLeft > 0 ? '+' : ''}${gripLeft.toFixed(1)}%)`
+        : `좌 ${gripLeft.toFixed(1)}%`;
+      const rightStr = rightAcuteOnly
+        ? `우 어제 대비 ${dailyGripRight.toFixed(1)}% 급락(평균 대비 ${gripRight > 0 ? '+' : ''}${gripRight.toFixed(1)}%)`
+        : `우 ${gripRight.toFixed(1)}%`;
+      gripDetailText = `중추신경계 피로도를 나타내는 양손 악력이 모두 하락(${leftStr}, ${rightStr})하여 전신 신경계 피로가 누적된 상태입니다.`;
     } else {
-      sleepText = `최근 수면 시간이 ${sleep.toFixed(1)}h로 다소 부족하여 신체 회복이 지연될 수 있으므로 수면 시간 확보 및 컨디션 조절을 권장합니다.`;
+      gripDetailText = `중추신경계 피로도를 나타내는 양손 악력이 모두 하락(좌 ${gripLeft.toFixed(1)}%, 우 ${gripRight.toFixed(1)}%)하여 전신 신경계 피로가 누적된 상태입니다.`;
     }
-  } else if (sleepStatus === 'danger') {
-    if (isOtherIssue) {
-      sleepText = `최근 수면 시간이 ${sleep.toFixed(1)}h로 부족하여 신체 회복이 심각하게 지연되고 있으며, `;
+  } else if (!isLeftIssue && isRightIssue) {
+    // 오른손만 주의/위험이고 왼손은 정상일 때
+    if (gripRight >= -5.0 && dailyGripRight <= -8.0) {
+      gripDetailText = `왼손 악력(${gripLeft > 0 ? '+' : ''}${gripLeft.toFixed(1)}%)은 정상 범위이나, 오른손 악력이 어제 대비 ${dailyGripRight.toFixed(1)}% 급락(평균 대비 ${gripRight > 0 ? '+' : ''}${gripRight.toFixed(1)}%)하여 우측 상지(어깨·팔꿈치·손목)의 국소 신경근 피로 및 과부하가 감지되었습니다.`;
     } else {
-      sleepText = `최근 수면 시간이 ${sleep.toFixed(1)}h로 부족하여 신체 회복이 심각하게 지연되고 있어 충전 및 수면 관리가 필요합니다.`;
+      const dailyRightInfo = dailyGripRight !== 0 ? ` (어제 대비 ${dailyGripRight > 0 ? '+' : ''}${dailyGripRight.toFixed(1)}%)` : '';
+      gripDetailText = `왼손 악력(${gripLeft > 0 ? '+' : ''}${gripLeft.toFixed(1)}%)은 정상 범위이나, 오른손 악력이 평균 대비 ${gripRight.toFixed(1)}%${dailyRightInfo} 하락하여 우측 상지(어깨·팔꿈치·손목)의 국소 신경근 피로 및 과부하가 감지되었습니다.`;
+    }
+  } else if (isLeftIssue && !isRightIssue) {
+    // 왼손만 주의/위험이고 오른손은 정상일 때
+    if (gripLeft >= -5.0 && dailyGripLeft <= -8.0) {
+      gripDetailText = `오른손 악력(${gripRight > 0 ? '+' : ''}${gripRight.toFixed(1)}%)은 정상 범위이나, 왼손 악력이 어제 대비 ${dailyGripLeft.toFixed(1)}% 급락(평균 대비 ${gripLeft > 0 ? '+' : ''}${gripLeft.toFixed(1)}%)하여 좌측 상지(어깨·팔꿈치·손목)의 국소 신경근 피로 및 과부하가 감지되었습니다.`;
+    } else {
+      const dailyLeftInfo = dailyGripLeft !== 0 ? ` (어제 대비 ${dailyGripLeft > 0 ? '+' : ''}${dailyGripLeft.toFixed(1)}%)` : '';
+      gripDetailText = `오른손 악력(${gripRight > 0 ? '+' : ''}${gripRight.toFixed(1)}%)은 정상 범위이나, 왼손 악력이 평균 대비 ${gripLeft.toFixed(1)}%${dailyLeftInfo} 하락하여 좌측 상지(어깨·팔꿈치·손목)의 국소 신경근 피로 및 과부하가 감지되었습니다.`;
     }
   }
 
-  let gripText = '';
-  if (gripStatus === 'warning') {
-    if (minGripChange < -5.0) {
-      gripText = `중추신경계 피로도를 나타내는 악력이 평균 대비 ${minGripChange.toFixed(1)}% 하락하여 주의가 필요합니다. 웨이트 중량 및 훈련 볼륨 조절을 권장합니다. `;
-    } else if (minDailyGripChange <= -8.0) {
-      gripText = `평균 대비 악력(${minGripChange > 0 ? '+' : ''}${minGripChange.toFixed(1)}%)은 양호하나, 어제 대비 ${minDailyGripChange.toFixed(1)}% 급락하여 일일 급성 신경계 피로가 감지되었습니다. 전날 훈련/경기의 데미지가 남아있으므로 워밍업 시 컨디션을 면밀히 체크하고 고중량 훈련 시 주의가 필요합니다. `;
-    }
-  } else if (gripStatus === 'danger') {
-    const changeFormatted = `${minGripChange.toFixed(1)}%`;
-    gripText = `중추신경계 피로도를 나타내는 악력이 평균 대비 ${changeFormatted} 하락하여 위험 수준입니다. 배트 스피드 저하 및 투구/타격 밸런스 붕괴가 우려되므로 고강도 기술 훈련의 즉각적인 조절이 필요합니다. `;
-  }
-
+  // ACWR 보조 문구
   let acwrText = '';
   if (acwrStatus === 'warning') {
     const acwrVal = acwr.toFixed(2);
@@ -115,7 +166,61 @@ export const generateConditionAnalysis = ({
     acwrText = `최근 급격한 훈련량 증가로 ACWR 지표가 ${acwrVal}를 기록하며 근골격계 부상 위험이 극대화된 상태입니다.`;
   }
 
-  const fullText = `${sleepText}${gripText}${acwrText}`.trim();
+  // 4. 수면(시간·취침시각)과 악력(신경계)의 연관 교차 브리핑
+  const hasGripIssue = gripStatus === 'warning' || gripStatus === 'danger';
+  const hasAcwrIssue = acwrStatus === 'warning' || acwrStatus === 'danger';
+
+  if (hasGripIssue) {
+    let crossText = '';
+    if (sleep >= 7.0 && !isLateBedtime && !isSlightlyLateBedtime) {
+      // Case A: 수면 시간 충분(7h+) & 취침 시각 양호(01시 이전) + 악력 하락(주의/위험)
+      const timeRangePart = sleepStart && sleepEnd ? `, ${sleepStart}~${sleepEnd}` : '';
+      crossText = `적정 시간의 수면(${sleep.toFixed(1)}h${timeRangePart})과 안정적인 취침 타이밍을 통해 기본적인 전신·호르몬 회복은 양호하게 이루어졌으나, ${gripDetailText} 수면 부족이 아닌 전날 훈련/경기로 인한 직접적인 데미지이므로 웨이트 중량 및 기술 훈련 볼륨 조절을 권장합니다.`;
+    } else if (sleep >= 7.0 && (isLateBedtime || isSlightlyLateBedtime)) {
+      // Case B: 수면 시간은 충분(7h+)하나 늦은 취침(01시~02시 이후) + 악력 하락(주의/위험)
+      crossText = `총 수면 시간(${sleep.toFixed(1)}h)은 확보되었으나 늦은 취침(${sleepStart} 취침)으로 인해 성장호르몬 분비 및 깊은 수면(서파 수면) 골든타임을 놓쳐 신경계 회복 효율이 저하되었습니다. 이로 인해 ${gripDetailText} 오늘 훈련 강도 조절과 함께 금일 밤에는 자정 이전 취침을 통한 수면 리듬 회복이 필수적입니다.`;
+    } else if (sleep > 0 && sleep < 7.0) {
+      // Case C: 절대적 수면 시간 부족(7h 미만) + 악력 하락(주의/위험)
+      crossText = `수면 시간 부족(${sleep.toFixed(1)}h${isLateBedtime && sleepStart ? `, ${sleepStart} 늦은 취침` : ''})으로 인한 신체 및 중추신경계 회복 지연이 직접적인 원인이 되어, ${gripDetailText} 부상 방지를 위해 고강도 훈련을 자제하고 수면 부채 해소에 집중해야 합니다.`;
+    } else {
+      // 수면 미입력 상태에서 악력 하락만 있는 경우
+      const actionAdvice = gripStatus === 'danger'
+        ? '배트 스피드 저하 및 투구/타격 밸런스 붕괴가 우려되므로 고강도 기술 훈련의 즉각적인 조절이 필요합니다.'
+        : '웨이트 중량 및 기술 훈련 볼륨 조절을 권장합니다.';
+      crossText = `${gripDetailText} ${actionAdvice}`;
+    }
+
+    return hasAcwrIssue ? `${crossText} ${acwrText}`.trim() : crossText.trim();
+  }
+
+  // Case D: 악력 및 ACWR은 정상이나 늦은 취침(02시 이후)만 발생한 경우
+  if (!hasGripIssue && !hasAcwrIssue && sleep >= 7.0 && isLateBedtime) {
+    return `총 수면 시간(${sleep.toFixed(1)}h)과 현재 악력 지표는 양호하나, 늦은 취침(${sleepStart})으로 인해 성장호르몬 분비 등 심부 회복의 질이 저하된 상태입니다. 피로가 누적되지 않도록 규칙적인 취침 시간 확보를 권장합니다.`;
+  }
+
+  // 그 외: 악력은 정상이지만 수면 시간 부족 또는 ACWR 이슈가 있는 경우
+  let sleepOnlyOrCombinedText = '';
+  if (sleepStatus === 'normal' && sleep > 0) {
+    if (hasAcwrIssue) {
+      sleepOnlyOrCombinedText = `수면(${sleep.toFixed(1)}h${sleepRangeLabel})을 통한 기본적인 육체 회복은 정상 범위이나, `;
+    }
+  } else if (sleepStatus === 'warning') {
+    if (sleep >= 7.0 && isLateBedtime) {
+      sleepOnlyOrCombinedText = `총 수면 시간(${sleep.toFixed(1)}h)은 확보되었으나 늦은 취침(${sleepStart})으로 인해 심부 회복의 질이 저하된 상태이며, `;
+    } else if (hasAcwrIssue) {
+      sleepOnlyOrCombinedText = `최근 수면 시간이 ${sleep.toFixed(1)}h${isLateBedtime && sleepStart ? `(${sleepStart} 늦은 취침)` : ''}로 다소 부족하여 회복에 주의가 필요하며, `;
+    } else {
+      sleepOnlyOrCombinedText = `최근 수면 시간이 ${sleep.toFixed(1)}h${isLateBedtime && sleepStart ? `(${sleepStart} 늦은 취침)` : ''}로 다소 부족하여 신체 회복이 지연될 수 있으므로 수면 시간 확보 및 컨디션 조절을 권장합니다.`;
+    }
+  } else if (sleepStatus === 'danger') {
+    if (hasAcwrIssue) {
+      sleepOnlyOrCombinedText = `최근 수면 시간이 ${sleep.toFixed(1)}h${isLateBedtime && sleepStart ? `(${sleepStart} 늦은 취침)` : ''}로 부족하여 신체 회복이 심각하게 지연되고 있으며, `;
+    } else {
+      sleepOnlyOrCombinedText = `최근 수면 시간이 ${sleep.toFixed(1)}h${isLateBedtime && sleepStart ? `(${sleepStart} 늦은 취침)` : ''}로 부족하여 신체 회복이 심각하게 지연되고 있어 충전 및 수면 관리가 필요합니다.`;
+    }
+  }
+
+  const fullText = `${sleepOnlyOrCombinedText}${acwrText}`.trim();
 
   return fullText || '선수 컨디션 지표를 정밀 분석 중입니다.';
 };
@@ -129,7 +234,9 @@ export const getComprehensiveStatus = (
   isAcwrSufficient: boolean = true,
   isGripEmptyProp?: boolean,
   dailyGripLeft: number = 0,
-  dailyGripRight: number = 0
+  dailyGripRight: number = 0,
+  sleepStart: string = '',
+  sleepEnd: string = ''
 ) => {
   // 1. Evaluate individual indicator statuses
   const isAcwrAnalyzing = !isAcwrSufficient || acwr === 0;
@@ -147,7 +254,14 @@ export const getComprehensiveStatus = (
         : 'normal';
 
   const isSleepEmpty = sleep === 0;
-  const sleepStatus = isSleepEmpty ? 'empty' : sleep < 6.0 ? 'danger' : sleep < 7.0 ? 'warning' : 'normal';
+  const { isLateBedtime } = isSleepEmpty ? { isLateBedtime: false } : evaluateBedtime(sleepStart);
+  const sleepStatus = isSleepEmpty
+    ? 'empty'
+    : sleep < 6.0
+      ? 'danger'
+      : (sleep < 7.0 || isLateBedtime)
+        ? 'warning'
+        : 'normal';
 
   // 2. Determine overall level & badge based on priority rules
   let level = 4;
@@ -211,6 +325,8 @@ export const getComprehensiveStatus = (
   const briefing = generateConditionAnalysis({
     acwr,
     sleep,
+    sleepStart,
+    sleepEnd,
     gripLeft,
     gripRight,
     dailyGripLeft,
@@ -225,7 +341,7 @@ export const getComprehensiveStatus = (
 
 export const getPlayerComprehensiveStatus = (player: any) => {
   if (!player) {
-    return getComprehensiveStatus(0, 0, 0, 0, true, false, true, 0, 0);
+    return getComprehensiveStatus(0, 0, 0, 0, true, false, true, 0, 0, '', '');
   }
 
   const isAcwrSufficientData = isAcwrSufficient(player.schedules);
@@ -237,6 +353,26 @@ export const getPlayerComprehensiveStatus = (player: any) => {
     : 0;
   const latestSleep = rawLatestSleep !== null && rawLatestSleep !== undefined && Number(rawLatestSleep) > 0 ? Number(rawLatestSleep) : 0;
   const isSleepEmpty = latestSleep === 0;
+
+  let latestSleepStart = '';
+  let latestSleepEnd = '';
+  if (!isSleepEmpty && player?.schedules && Array.isArray(player.schedules)) {
+    const now = new Date();
+    const todayStr = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+    const todaySleepEntries = player.schedules.filter((s: any) => s.date === todayStr && Number(s.sleep) > 0);
+    if (todaySleepEntries.length > 0) {
+      const condEntry = todaySleepEntries.find((s: any) => s.title?.includes('[컨디셔닝]')) || todaySleepEntries[todaySleepEntries.length - 1];
+      latestSleepStart = condEntry.sleepStart || '';
+      latestSleepEnd = condEntry.sleepEnd || '';
+    } else {
+      const anySleepEntries = player.schedules.filter((s: any) => Number(s.sleep) > 0 && (s.sleepStart || s.sleepEnd));
+      if (anySleepEntries.length > 0) {
+        const lastSleepEntry = anySleepEntries[anySleepEntries.length - 1];
+        latestSleepStart = lastSleepEntry.sleepStart || '';
+        latestSleepEnd = lastSleepEntry.sleepEnd || '';
+      }
+    }
+  }
 
   const leftValues = player.gripChartData?.leftValues || [];
   const gripLeftToday = leftValues[leftValues.length - 1] || 0;
@@ -297,13 +433,17 @@ export const getPlayerComprehensiveStatus = (player: any) => {
     isAcwrSufficientData,
     isGripEmpty,
     dailyLeftChange,
-    dailyRightChange
+    dailyRightChange,
+    latestSleepStart,
+    latestSleepEnd
   );
 };
 
 export default function ComprehensiveStatusDashboard({
   acwr,
   sleep,
+  sleepStart = '',
+  sleepEnd = '',
   gripLeft,
   gripRight,
   dailyGripLeft = 0,
@@ -315,7 +455,20 @@ export default function ComprehensiveStatusDashboard({
   const [showHelpModal, setShowHelpModal] = React.useState(false);
   const isGripEmpty = isGripEmptyProp !== undefined ? isGripEmptyProp : (gripLeft === 0 && gripRight === 0 && dailyGripLeft === 0 && dailyGripRight === 0);
   const normalizedSleep = sleep && Number(sleep) > 0 ? Number(sleep) : 0;
-  const status = getComprehensiveStatus(acwr, normalizedSleep, gripLeft, gripRight, isEmpty, isAcwrSufficient, isGripEmpty, dailyGripLeft, dailyGripRight);
+  const { isLateBedtime } = normalizedSleep > 0 ? evaluateBedtime(sleepStart) : { isLateBedtime: false };
+  const status = getComprehensiveStatus(
+    acwr,
+    normalizedSleep,
+    gripLeft,
+    gripRight,
+    isEmpty,
+    isAcwrSufficient,
+    isGripEmpty,
+    dailyGripLeft,
+    dailyGripRight,
+    sleepStart,
+    sleepEnd
+  );
   const { badgeColor, badgeText, borderColor, icon, briefing } = status;
   
   const asymmetry = !isEmpty && !isGripEmpty && Math.abs(gripLeft - gripRight) >= 15;
@@ -334,7 +487,7 @@ export default function ComprehensiveStatusDashboard({
     if (type === 'recovery') {
       if (!normalizedSleep || normalizedSleep <= 0) return { label: '회복 (수면)', status: '측정 안됨', color: 'text-gray-500', icon: 'info' };
       if (normalizedSleep < 6.0) return { label: '회복 (수면)', status: '위험', color: 'text-red-500', icon: 'warning' };
-      if (normalizedSleep < 7.0) return { label: '회복 (수면)', status: '주의', color: 'text-yellow-500', icon: 'warning_amber' };
+      if (normalizedSleep < 7.0 || isLateBedtime) return { label: '회복 (수면)', status: '주의', color: 'text-yellow-500', icon: 'warning_amber' };
       return { label: '회복 (수면)', status: '정상', color: 'text-[#4ade80]', icon: 'check_circle' };
     }
     if (type === 'nerve') {

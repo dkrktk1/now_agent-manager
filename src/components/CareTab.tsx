@@ -14,7 +14,7 @@ import {
   ResponsiveContainer
 } from 'recharts';
 import { downloadSampleCSV, rebuildChartsFromSchedules, isAcwrSufficient, calculateACWR, parseToDateObj, getFirstTrainingDate, calculateGripBaselineAvg } from '../utils';
-import ComprehensiveStatusDashboard from './ComprehensiveStatusDashboard';
+import ComprehensiveStatusDashboard, { evaluateBedtime } from './ComprehensiveStatusDashboard';
 import { useModalHistory } from '../hooks/useModalHistory';
 
 const getRpeText = (rpe: number | string) => {
@@ -579,6 +579,29 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
   const rawLatestSleep = player.sleepChartData?.length ? player.sleepChartData[player.sleepChartData.length - 1].sleepDuration : 0;
   const latestSleep = rawLatestSleep !== null && rawLatestSleep !== undefined && Number(rawLatestSleep) > 0 ? Number(rawLatestSleep) : 0;
   const isSleepEmpty = latestSleep === 0;
+
+  const getLatestSleepTiming = () => {
+    if (!player?.schedules || !Array.isArray(player.schedules) || isSleepEmpty) {
+      return { start: '', end: '' };
+    }
+    const todayEntries = player.schedules.filter((s: any) => s.date === todayDateStr && Number(s.sleep) > 0);
+    if (todayEntries.length > 0) {
+      const condEntry = todayEntries.find((s: any) => s.title?.includes('[컨디셔닝]')) || todayEntries[todayEntries.length - 1];
+      if (condEntry.sleepStart || condEntry.sleepEnd) {
+        return { start: condEntry.sleepStart || '', end: condEntry.sleepEnd || '' };
+      }
+    }
+    const sleepEntries = player.schedules.filter((s: any) => Number(s.sleep) > 0 && (s.sleepStart || s.sleepEnd));
+    if (sleepEntries.length > 0) {
+      const lastEntry = sleepEntries[sleepEntries.length - 1];
+      return { start: lastEntry.sleepStart || '', end: lastEntry.sleepEnd || '' };
+    }
+    return { start: '', end: '' };
+  };
+
+  const { start: latestSleepStart, end: latestSleepEnd } = getLatestSleepTiming();
+  const { isLateBedtime } = isSleepEmpty ? { isLateBedtime: false } : evaluateBedtime(latestSleepStart);
+
   const avgSleepCalc = () => {
     if (!player.sleepChartData || player.sleepChartData.length === 0) return null;
     const valid = player.sleepChartData.filter((d: any) => Number(d.sleepDuration) > 0);
@@ -587,10 +610,10 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
   };
   const avgSleep = avgSleepCalc();
 
-  const sleepStatusColor = isSleepEmpty ? 'text-gray-500' : latestSleep < 6.0 ? 'text-red-500' : latestSleep < 7.0 ? 'text-yellow-500' : 'text-green-500';
-  const sleepBorderColor = isSleepEmpty ? 'border-gray-500/30' : latestSleep < 6.0 ? 'border-red-500/30' : latestSleep < 7.0 ? 'border-yellow-500/30' : 'border-green-500/30';
-  const sleepStatusIcon = isSleepEmpty ? 'info' : latestSleep < 6.0 ? 'warning' : latestSleep < 7.0 ? 'warning_amber' : 'check_circle';
-  const sleepStatusText = isSleepEmpty ? '측정값 없음' : latestSleep < 6.0 ? '부족' : latestSleep < 7.0 ? '주의' : latestSleep >= 8.0 ? '완벽' : '적정';
+  const sleepStatusColor = isSleepEmpty ? 'text-gray-500' : latestSleep < 6.0 ? 'text-red-500' : (latestSleep < 7.0 || isLateBedtime) ? 'text-yellow-500' : 'text-green-500';
+  const sleepBorderColor = isSleepEmpty ? 'border-gray-500/30' : latestSleep < 6.0 ? 'border-red-500/30' : (latestSleep < 7.0 || isLateBedtime) ? 'border-yellow-500/30' : 'border-green-500/30';
+  const sleepStatusIcon = isSleepEmpty ? 'info' : latestSleep < 6.0 ? 'warning' : (latestSleep < 7.0 || isLateBedtime) ? 'warning_amber' : 'check_circle';
+  const sleepStatusText = isSleepEmpty ? '측정값 없음' : latestSleep < 6.0 ? '부족' : (latestSleep < 7.0 || isLateBedtime) ? '주의' : latestSleep >= 8.0 ? '완벽' : '적정';
 
   const getYesterdayGrip = (side: 'left' | 'right') => {
     // 1. Check the actual yesterday slot (D-1, index length - 2) in the 7-day calendar chart
@@ -702,6 +725,8 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
       <ComprehensiveStatusDashboard
         acwr={latestAcwr}
         sleep={latestSleep}
+        sleepStart={latestSleepStart}
+        sleepEnd={latestSleepEnd}
         gripLeft={leftChange}
         gripRight={rightChange}
         dailyGripLeft={dailyLeftChange}
@@ -772,8 +797,20 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
             <div className={`text-3xl md:text-4xl font-black leading-none text-center mb-2 ${sleepStatusColor}`}>
               {isSleepEmpty ? '-' : `${Number(latestSleep).toFixed(1)}h`}
             </div>
+            {!isSleepEmpty && latestSleepStart && latestSleepEnd && (
+              <div className="flex flex-col items-center gap-1 mt-0.5">
+                <div className="text-[11px] sm:text-xs text-gray-300 font-medium">
+                  {latestSleepStart} ~ {latestSleepEnd}
+                </div>
+                {isLateBedtime && (
+                  <div className="text-[10px] sm:text-[11px] text-yellow-400 bg-yellow-500/10 border border-yellow-500/30 px-2 py-0.5 rounded-full font-semibold whitespace-nowrap">
+                    ⚠️ 늦은 취침(회복 효율 저하)
+                  </div>
+                )}
+              </div>
+            )}
             {avgSleep !== null && (
-              <div className="text-xs md:text-sm text-[var(--text-muted)] font-medium mt-5">
+              <div className={`text-xs md:text-sm text-[var(--text-muted)] font-medium ${!isSleepEmpty && latestSleepStart && latestSleepEnd ? 'mt-2.5' : 'mt-5'}`}>
                 최근 7일 평균: {avgSleep}h
               </div>
             )}
