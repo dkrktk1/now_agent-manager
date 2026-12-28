@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import AuthScreen from './components/AuthScreen';
 import MainApp from './components/MainApp';
+import InstallPromptBanner from './components/InstallPromptBanner';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -49,6 +50,7 @@ export default function App() {
         ) : (
           <MainApp currentUser={currentUser} onLogout={handleLogout} />
         )}
+        <InstallPromptBanner />
       </div>
     </div>
   );
