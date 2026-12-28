@@ -19,6 +19,9 @@ export const evaluateBedtime = (sleepStart?: string) => {
   return { isLateBedtime, isSlightlyLateBedtime };
 };
 
+const isPitcherRole = (position?: string) =>
+  Boolean(position && (position.includes('투수') || position.includes('(SP)') || position.includes('(RP)') || position.includes('(CP)')));
+
 interface ComprehensiveStatusDashboardProps {
   acwr: number;
   sleep: number;
@@ -31,6 +34,7 @@ interface ComprehensiveStatusDashboardProps {
   isEmpty?: boolean;
   isAcwrSufficient?: boolean;
   isGripEmpty?: boolean;
+  position?: string;
 }
 
 export const generateConditionAnalysis = ({
@@ -44,7 +48,8 @@ export const generateConditionAnalysis = ({
   dailyGripRight = 0,
   isEmpty = false,
   isAcwrSufficient: isAcwrSufficientProp = true,
-  isGripEmpty: isGripEmptyProp
+  isGripEmpty: isGripEmptyProp,
+  position = ''
 }: {
   acwr: number;
   sleep: number;
@@ -57,11 +62,13 @@ export const generateConditionAnalysis = ({
   isEmpty?: boolean;
   isAcwrSufficient?: boolean;
   isGripEmpty?: boolean;
+  position?: string;
 }) => {
   if (isEmpty) {
     return '충분한 데이터가 누적되지 않았습니다. 매일 지표를 입력하여 선수 컨디션을 관리해 주세요.';
   }
 
+  const isPitcher = isPitcherRole(position);
   const isAcwrAnalyzing = !isAcwrSufficientProp || acwr === 0;
   const acwrStatus = isAcwrAnalyzing ? 'analyzing' : acwr >= 1.5 ? 'danger' : acwr >= 1.3 ? 'warning' : 'normal';
 
@@ -175,7 +182,7 @@ export const generateConditionAnalysis = ({
     if (sleep >= 7.0 && !isLateBedtime && !isSlightlyLateBedtime) {
       // Case A: 수면 시간 충분(7h+) & 취침 시각 양호(01시 이전) + 악력 하락(주의/위험)
       const timeRangePart = sleepStart && sleepEnd ? `, ${sleepStart}~${sleepEnd}` : '';
-      crossText = `적정 시간의 수면(${sleep.toFixed(1)}h${timeRangePart})과 안정적인 취침 타이밍을 통해 기본적인 전신·호르몬 회복은 양호하게 이루어졌으나, ${gripDetailText} 수면 부족이 아닌 전날 훈련/경기로 인한 직접적인 데미지이므로 웨이트 중량 및 기술 훈련 볼륨 조절을 권장합니다.`;
+      crossText = `적정 시간의 수면(${sleep.toFixed(1)}h${timeRangePart})과 안정적인 취침 타이밍을 통해 기본적인 전신·호르몬 회복은 양호하게 이루어졌으나, ${gripDetailText} 수면 부족이 아닌 전날 훈련/경기로 인한 직접적인 데미지이므로 ${isPitcher ? '불펜 피칭·캐치볼 강도 및 웨이트 볼륨 조절을 권장합니다.' : '웨이트 중량 및 기술 훈련 볼륨 조절을 권장합니다.'}`;
     } else if (sleep >= 7.0 && (isLateBedtime || isSlightlyLateBedtime)) {
       // Case B: 수면 시간은 충분(7h+)하나 늦은 취침(01시~02시 이후) + 악력 하락(주의/위험)
       crossText = `총 수면 시간(${sleep.toFixed(1)}h)은 확보되었으나 늦은 취침(${sleepStart} 취침)으로 인해 성장호르몬 분비 및 깊은 수면(서파 수면) 골든타임을 놓쳐 신경계 회복 효율이 저하되었습니다. 이로 인해 ${gripDetailText} 오늘 훈련 강도 조절과 함께 금일 밤에는 자정 이전 취침을 통한 수면 리듬 회복이 필수적입니다.`;
@@ -185,8 +192,12 @@ export const generateConditionAnalysis = ({
     } else {
       // 수면 미입력 상태에서 악력 하락만 있는 경우
       const actionAdvice = gripStatus === 'danger'
-        ? '배트 스피드 저하 및 투구/타격 밸런스 붕괴가 우려되므로 고강도 기술 훈련의 즉각적인 조절이 필요합니다.'
-        : '웨이트 중량 및 기술 훈련 볼륨 조절을 권장합니다.';
+        ? (isPitcher
+          ? '투구 밸런스 붕괴 및 어깨·팔꿈치 부상 위험이 높으므로 고강도 피칭 및 기술 훈련의 즉각적인 조절이 필요합니다.'
+          : '배트 스피드 저하 및 타격·송구 밸런스 붕괴가 우려되므로 고강도 기술 훈련의 즉각적인 조절이 필요합니다.')
+        : (isPitcher
+          ? '피칭 강도 및 웨이트 볼륨 조절을 권장합니다.'
+          : '웨이트 중량 및 기술 훈련 볼륨 조절을 권장합니다.');
       crossText = `${gripDetailText} ${actionAdvice}`;
     }
 
@@ -236,7 +247,8 @@ export const getComprehensiveStatus = (
   dailyGripLeft: number = 0,
   dailyGripRight: number = 0,
   sleepStart: string = '',
-  sleepEnd: string = ''
+  sleepEnd: string = '',
+  position: string = ''
 ) => {
   // 1. Evaluate individual indicator statuses
   const isAcwrAnalyzing = !isAcwrSufficient || acwr === 0;
@@ -333,7 +345,8 @@ export const getComprehensiveStatus = (
     dailyGripRight,
     isEmpty,
     isAcwrSufficient,
-    isGripEmpty
+    isGripEmpty,
+    position
   });
 
   return { level, badgeColor, badgeText, borderColor, icon, briefing };
@@ -341,7 +354,7 @@ export const getComprehensiveStatus = (
 
 export const getPlayerComprehensiveStatus = (player: any) => {
   if (!player) {
-    return getComprehensiveStatus(0, 0, 0, 0, true, false, true, 0, 0, '', '');
+    return getComprehensiveStatus(0, 0, 0, 0, true, false, true, 0, 0, '', '', '');
   }
 
   const isAcwrSufficientData = isAcwrSufficient(player.schedules);
@@ -435,7 +448,8 @@ export const getPlayerComprehensiveStatus = (player: any) => {
     dailyLeftChange,
     dailyRightChange,
     latestSleepStart,
-    latestSleepEnd
+    latestSleepEnd,
+    player?.position || player?.playerPosition || ''
   );
 };
 
@@ -450,7 +464,8 @@ export default function ComprehensiveStatusDashboard({
   dailyGripRight = 0,
   isEmpty = false,
   isAcwrSufficient = true,
-  isGripEmpty: isGripEmptyProp
+  isGripEmpty: isGripEmptyProp,
+  position = ''
 }: ComprehensiveStatusDashboardProps) {
   const [showHelpModal, setShowHelpModal] = React.useState(false);
   const isGripEmpty = isGripEmptyProp !== undefined ? isGripEmptyProp : (gripLeft === 0 && gripRight === 0 && dailyGripLeft === 0 && dailyGripRight === 0);
@@ -467,7 +482,8 @@ export default function ComprehensiveStatusDashboard({
     dailyGripLeft,
     dailyGripRight,
     sleepStart,
-    sleepEnd
+    sleepEnd,
+    position
   );
   const { badgeColor, badgeText, borderColor, icon, briefing } = status;
   

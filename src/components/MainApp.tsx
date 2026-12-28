@@ -79,67 +79,57 @@ export default function MainApp({ currentUser, onLogout }: { currentUser: any, o
 
 
   useEffect(() => {
+    const normalizePlayer = (pId: string, raw: any, existing?: any) => {
+      const { password: _password, ...safeRaw } = raw || {};
+      return {
+        ...BASE_PLAYER_TEMPLATE,
+        ...(existing || {}),
+        ...safeRaw,
+        id: pId,
+        name: safeRaw.playerName || safeRaw.name || existing?.name,
+        team: safeRaw.playerTeam || safeRaw.team || existing?.team,
+        age: safeRaw.playerBirthdate || safeRaw.age || existing?.age,
+        position: safeRaw.playerPosition || safeRaw.position || existing?.position,
+        number: safeRaw.playerNumber || safeRaw.number || existing?.number,
+        handedness: safeRaw.playerHandedness || safeRaw.handedness || existing?.handedness,
+        salary: safeRaw.playerSalary || safeRaw.salary || existing?.salary,
+      };
+    };
+
     const fetchPlayers = async () => {
       const playersData: any = {};
       try {
-        // If current user is a player, pre-populate with their data
         if (!isAgent && currentUser?.userId) {
-          playersData[currentUser.userId] = {
-            ...BASE_PLAYER_TEMPLATE,
-            ...currentUser,
-            id: currentUser.userId,
-            name: currentUser.playerName || currentUser.name,
-            team: currentUser.playerTeam || currentUser.team,
-            age: currentUser.playerBirthdate || currentUser.age,
-            position: currentUser.playerPosition || currentUser.position,
-            number: currentUser.playerNumber || currentUser.number,
-            handedness: currentUser.playerHandedness || currentUser.handedness,
-            salary: currentUser.playerSalary || currentUser.salary,
-          };
-        }
-
-        const q = query(collection(db, 'users'), where('role', '==', 'player'));
-        const snapshot = await getDocs(q);
-        snapshot.forEach(doc => {
-          const data = doc.data();
-          const pId = data.userId || doc.id;
-          if (pId) {
-            playersData[pId] = {
-              ...BASE_PLAYER_TEMPLATE,
-              ...playersData[pId], // Keep any locally generated structure if exists
-              ...data,
-              id: pId,
-              name: data.playerName || data.name,
-              team: data.playerTeam || data.team,
-              age: data.playerBirthdate || data.age,
-              position: data.playerPosition || data.position,
-              number: data.playerNumber || data.number,
-              handedness: data.playerHandedness || data.handedness,
-              salary: data.playerSalary || data.salary,
-            };
+          // Player accounts only fetch their own profile (no access to other players' data)
+          playersData[currentUser.userId] = normalizePlayer(currentUser.userId, currentUser);
+          const ownProfile = await getPlayerProfile(currentUser.userId);
+          if (ownProfile) {
+            playersData[currentUser.userId] = normalizePlayer(
+              currentUser.userId,
+              ownProfile,
+              playersData[currentUser.userId]
+            );
           }
-        });
+        } else if (isAgent) {
+          const q = query(collection(db, 'users'), where('role', '==', 'player'));
+          const snapshot = await getDocs(q);
+          snapshot.forEach(doc => {
+            const data = doc.data();
+            const pId = data.userId || doc.id;
+            if (pId) {
+              playersData[pId] = normalizePlayer(pId, data, playersData[pId]);
+            }
+          });
+        }
         setAllPlayers(playersData);
       } catch (e) {
         console.error("Error fetching players", e);
         // Fallback: If query fails (e.g., offline or permission denied), ensure the player can still see themselves
         if (!isAgent && currentUser?.userId) {
-          const fallbackData = {
+          setAllPlayers({
             ...playersData,
-            [currentUser.userId]: {
-              ...BASE_PLAYER_TEMPLATE,
-              ...currentUser,
-              id: currentUser.userId,
-              name: currentUser.playerName || currentUser.name,
-              team: currentUser.playerTeam || currentUser.team,
-              age: currentUser.playerBirthdate || currentUser.age,
-              position: currentUser.playerPosition || currentUser.position,
-              number: currentUser.playerNumber || currentUser.number,
-              handedness: currentUser.playerHandedness || currentUser.handedness,
-              salary: currentUser.playerSalary || currentUser.salary,
-            }
-          };
-          setAllPlayers(fallbackData);
+            [currentUser.userId]: normalizePlayer(currentUser.userId, currentUser)
+          });
         } else {
           setAllPlayers(playersData);
         }
@@ -148,7 +138,7 @@ export default function MainApp({ currentUser, onLogout }: { currentUser: any, o
       }
     };
     fetchPlayers();
-  }, []);
+  }, [isAgent, currentUser?.userId]);
 
   const activePlayer = activePlayerId ? (allPlayers[activePlayerId] || (!isAgent && activePlayerId === currentUser.userId ? {
     ...BASE_PLAYER_TEMPLATE,
@@ -169,22 +159,13 @@ export default function MainApp({ currentUser, onLogout }: { currentUser: any, o
     }
   }, [activePlayerId, allPlayers, isAgent, currentUser, isLoading]);
 
-  useEffect(() => {
-    if (activePlayer && activePlayer.schedules) {
-      const hasInvalidSchedules = activePlayer.schedules.some((s: any) => s.date && s.date.length > 5);
-      if (hasInvalidSchedules) {
-        const cleanedPlayer = rebuildChartsFromSchedules(activePlayer);
-        updatePlayer(activePlayer.id, cleanedPlayer);
-      }
-    }
-  }, [activePlayer]);
-
   const updatePlayer = (id: string, newPlayerData: any) => {
-    const updated = { ...allPlayers, [id]: newPlayerData };
+    const { password: _password, ...safeData } = newPlayerData || {};
+    const updated = { ...allPlayers, [id]: safeData };
     setAllPlayers(updated);
     
-    // Save to Firebase
-    savePlayerProfile(id, newPlayerData).catch(e => {
+    // Save to Firebase (merge: true preserves auth fields like password on the server)
+    savePlayerProfile(id, safeData).catch(e => {
       console.error("Error saving player", e);
     });
   };
@@ -235,6 +216,7 @@ export default function MainApp({ currentUser, onLogout }: { currentUser: any, o
       const monthStr = String(d.getMonth() + 1).padStart(2, '0');
       const dStr = String(d.getDate()).padStart(2, '0');
       const dateStr = `${monthStr}/${dStr}`;
+      const fullDateStr = `${d.getFullYear()}-${monthStr}-${dStr}`;
 
       const dayOfWeek = d.getDay(); // 0: 일, 1: 월 ...
       const isRestDay = dayOfWeek === 1; // 월요일 휴식
@@ -296,6 +278,7 @@ export default function MainApp({ currentUser, onLogout }: { currentUser: any, o
       schedules.push({
         id: `sched_${sampleId}_${i}_cond`,
         date: dateStr,
+        fullDate: fullDateStr,
         title: '[컨디셔닝] 당일 지표 측정',
         place: '트레이닝 센터',
         time: '10:00',
@@ -319,11 +302,10 @@ export default function MainApp({ currentUser, onLogout }: { currentUser: any, o
         schedules.push({
           id: `sched_${sampleId}_${i}_game`,
           date: dateStr,
+          fullDate: fullDateStr,
           title: '[경기] 정규 시즌 공식 경기',
           place: '잠실 야구장 메인 그라운드',
-          time: '18:30',
-          duration: matchDur,
-          rpe: matchRpe
+          time: '18:30'
         });
       }
     }

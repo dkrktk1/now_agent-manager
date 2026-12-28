@@ -271,7 +271,7 @@ export default function ScheduleTab({ player, isAgent, onUpdatePlayer }: { playe
       }
     }
 
-    const newEvent: any = { date: formattedDate, title, place, time, details, acwr, grip, gripLeft, gripRight };
+    const newEvent: any = { date: formattedDate, fullDate: newEventDate, title, place, time, details, acwr, grip, gripLeft, gripRight };
     if (newEventType === "care") {
       newEvent.rpe = logRpe;
       newEvent.duration = logDurationNum;
@@ -293,7 +293,7 @@ export default function ScheduleTab({ player, isAgent, onUpdatePlayer }: { playe
       updatedSchedules[editingEventOriginalIndex] = newEvent;
     } else if (newEventType === 'care') {
       const existingCareIndex = updatedSchedules.findIndex(
-        (s: any) => s.date === formattedDate && s.title && s.title.includes('[컨디셔닝]')
+        (s: any) => (s.fullDate === newEventDate || (!s.fullDate && s.date === formattedDate)) && s.title && s.title.includes('[컨디셔닝]')
       );
       if (existingCareIndex !== -1) {
         updatedSchedules[existingCareIndex] = newEvent;
@@ -304,7 +304,7 @@ export default function ScheduleTab({ player, isAgent, onUpdatePlayer }: { playe
       updatedSchedules.push(newEvent);
     }
     
-    updatedSchedules.sort((a, b) => a.date.localeCompare(b.date));
+    updatedSchedules.sort((a, b) => (a.fullDate || a.date).localeCompare(b.fullDate || b.date));
     p.schedules = updatedSchedules;
     p = rebuildChartsFromSchedules(p);
 

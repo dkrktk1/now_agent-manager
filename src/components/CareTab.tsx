@@ -13,7 +13,7 @@ import {
   ReferenceArea,
   ResponsiveContainer
 } from 'recharts';
-import { downloadSampleCSV, rebuildChartsFromSchedules, isAcwrSufficient, calculateACWR, parseToDateObj, getFirstTrainingDate, calculateGripBaselineAvg } from '../utils';
+import { downloadSampleCSV, rebuildChartsFromSchedules, isAcwrSufficient, calculateACWR, parseToDateObj, getFirstTrainingDate, calculateGripBaselineAvg, formatFullDate, getScheduleDateObj } from '../utils';
 import ComprehensiveStatusDashboard, { evaluateBedtime } from './ComprehensiveStatusDashboard';
 import { useModalHistory } from '../hooks/useModalHistory';
 
@@ -205,19 +205,30 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
     s.title?.includes('[컨디셔닝]')
   ) || []).slice().reverse();
 
-  const gripHistoryData = realCareSchedules.filter((s: any) => s.gripLeft > 0 || s.gripRight > 0 || s.grip > 0).map((s: any, idx: number) => ({
-    id: s.id ? `grip-${s.id}` : `grip-${s.date}-${idx}`,
-    rawDate: s.date,
-    date: `${currentYear}-${s.date.replace('/', '-')}`,
-    left: s.gripLeft || s.grip || 0,
-    right: s.gripRight || s.grip || 0,
-    grip: s.grip || ((Number(s.gripLeft || 0) + Number(s.gripRight || 0)) / 2) || 0
-  }));
+  const getHistoryFullDate = (s: any) => {
+    if (s.fullDate && /^\d{4}-\d{2}-\d{2}$/.test(s.fullDate)) return s.fullDate;
+    const parsed = getScheduleDateObj(s, new Date());
+    if (parsed) return formatFullDate(parsed);
+    return `${currentYear}-${String(s.date || '').replace('/', '-')}`;
+  };
+
+  const gripHistoryData = realCareSchedules.filter((s: any) => s.gripLeft > 0 || s.gripRight > 0 || s.grip > 0).map((s: any, idx: number) => {
+    const fullDate = getHistoryFullDate(s);
+    return {
+      id: s.id ? `grip-${s.id}` : `grip-${fullDate}-${idx}`,
+      rawDate: fullDate,
+      date: fullDate,
+      left: s.gripLeft || s.grip || 0,
+      right: s.gripRight || s.grip || 0,
+      grip: s.grip || ((Number(s.gripLeft || 0) + Number(s.gripRight || 0)) / 2) || 0
+    };
+  });
 
   const firstDate = getFirstTrainingDate(player?.schedules || []);
 
   const acwrHistoryData = realCareSchedules.filter((s: any) => (s.rpe !== undefined && Number(s.rpe) > 0) || (s.duration !== undefined && Number(s.duration) > 0) || s.acwr !== undefined).map((s: any, idx: number) => {
-    const targetDate = parseToDateObj(s.date, new Date()) || new Date(`${currentYear}-${s.date.replace('/', '-')}`);
+    const fullDate = getHistoryFullDate(s);
+    const targetDate = parseToDateObj(fullDate, new Date()) || new Date();
     
     // 1. 최초 기록일(firstDate)과 현재 점을 찍을 날짜(targetDate)의 경과 일수 계산
     let diffDays = 0;
@@ -230,41 +241,48 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
 
     // 2. 21일이 경과했을 때만 진짜 계산식을 실행하도록 락(Lock) 걸기
     if (firstDate && diffDays >= 21) {
-      calculatedAcwr = calculateACWR(player.schedules || [], s.date);
+      calculatedAcwr = calculateACWR(player.schedules || [], fullDate);
     }
 
     // 3. 데이터 반환 (21일 미만인 날짜는 calculatedAcwr가 0인 상태로 반환됨)
     return {
-      id: s.id ? `acwr-${s.id}` : `acwr-${s.date}-${idx}`,
-      rawDate: s.date,
-      date: `${currentYear}-${s.date.replace('/', '-')}`,
+      id: s.id ? `acwr-${s.id}` : `acwr-${fullDate}-${idx}`,
+      rawDate: fullDate,
+      date: fullDate,
       rpe: s.rpe || 0,
       duration: s.duration || 0,
       acwr: calculatedAcwr
     };
   });
 
-  const sleepHistoryData = realCareSchedules.filter((s: any) => s.sleep > 0).map((s: any, idx: number) => ({
-    id: s.id ? `sleep-${s.id}` : `sleep-${s.date}-${idx}`,
-    rawDate: s.date,
-    date: `${currentYear}-${s.date.replace('/', '-')}`,
-    duration: s.sleep || 0,
-    sleepStart: s.sleepStart || '00:00',
-    sleepEnd: s.sleepEnd || '00:00'
-  }));
+  const sleepHistoryData = realCareSchedules.filter((s: any) => s.sleep > 0).map((s: any, idx: number) => {
+    const fullDate = getHistoryFullDate(s);
+    return {
+      id: s.id ? `sleep-${s.id}` : `sleep-${fullDate}-${idx}`,
+      rawDate: fullDate,
+      date: fullDate,
+      duration: s.sleep || 0,
+      sleepStart: s.sleepStart || '00:00',
+      sleepEnd: s.sleepEnd || '00:00'
+    };
+  });
 
   const handleDeleteHistory = () => {
     let p = JSON.parse(JSON.stringify(player));
     const targetIdentifier = deleteConfirmModal.index;
     if (targetIdentifier) {
+      const matchTarget = (s: any) =>
+        s.id === targetIdentifier ||
+        ((s.fullDate === targetIdentifier || s.date === targetIdentifier) && s.title?.includes('[컨디셔닝]'));
+
       if (deleteConfirmModal.type === 'grip') {
-        const schedule = p.schedules.find((s: any) => s.id === targetIdentifier || s.date === targetIdentifier && s.title?.includes('[컨디셔닝]'));
+        const schedule = p.schedules.find(matchTarget);
         if (schedule) { schedule.grip = 0; schedule.gripLeft = 0; schedule.gripRight = 0; }
       } else if (deleteConfirmModal.type === 'sleep') {
-        const schedule = p.schedules.find((s: any) => s.id === targetIdentifier || s.date === targetIdentifier && s.title?.includes('[컨디셔닝]'));
+        const schedule = p.schedules.find(matchTarget);
         if (schedule) { schedule.sleep = 0; schedule.sleepStart = ''; schedule.sleepEnd = ''; }
       } else if (deleteConfirmModal.type === 'acwr') {
-        const schedule = p.schedules.find((s: any) => s.id === targetIdentifier || s.date === targetIdentifier && s.title?.includes('[컨디셔닝]'));
+        const schedule = p.schedules.find(matchTarget);
         if (schedule) { schedule.rpe = 0; schedule.duration = 0; }
       }
       p = rebuildChartsFromSchedules(p);
@@ -503,11 +521,14 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
     const month = String(today.getMonth() + 1).padStart(2, '0');
     const d = String(today.getDate()).padStart(2, '0');
     const dateStr = `${month}/${d}`;
+    const fullDateStr = formatFullDate(today);
 
     p.schedules = p.schedules || [];
     
-    const existingIndex = p.schedules.findIndex((s: any) => s.date === dateStr && s.title === '[컨디셔닝] 당일 지표 측정');
+    const existingIndex = p.schedules.findIndex((s: any) => (s.fullDate === fullDateStr || (!s.fullDate && s.date === dateStr)) && s.title === '[컨디셔닝] 당일 지표 측정');
     if (existingIndex !== -1) {
+      p.schedules[existingIndex].date = dateStr;
+      p.schedules[existingIndex].fullDate = fullDateStr;
       p.schedules[existingIndex].grip = overallGrip;
       p.schedules[existingIndex].gripLeft = gl;
       p.schedules[existingIndex].gripRight = gr;
@@ -518,7 +539,7 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
       p.schedules[existingIndex].duration = logDurationNum;
       p.schedules[existingIndex].sessions = trainingSessions;
     } else {
-      p.schedules.push({ date: dateStr, title: '[컨디셔닝] 당일 지표 측정', place: '트레이닝 센터', grip: overallGrip, gripLeft: gl, gripRight: gr, sleep: sleepDuration, sleepStart: savedSleepStart, sleepEnd: savedSleepEnd, rpe: logRpe, duration: logDurationNum, sessions: trainingSessions });
+      p.schedules.push({ date: dateStr, fullDate: fullDateStr, title: '[컨디셔닝] 당일 지표 측정', place: '트레이닝 센터', grip: overallGrip, gripLeft: gl, gripRight: gr, sleep: sleepDuration, sleepStart: savedSleepStart, sleepEnd: savedSleepEnd, rpe: logRpe, duration: logDurationNum, sessions: trainingSessions });
     }
 
     p = rebuildChartsFromSchedules(p);
@@ -734,6 +755,7 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
         isEmpty={isAcwrEmpty && isSleepEmpty && isLeftEmpty && isRightEmpty}
         isAcwrSufficient={isAcwrSufficientData}
         isGripEmpty={isLeftEmpty && isRightEmpty}
+        position={player?.position || player?.playerPosition || ''}
       />
 
       <div className="grid grid-cols-2 gap-3" style={{ marginBottom: '12px' }}>

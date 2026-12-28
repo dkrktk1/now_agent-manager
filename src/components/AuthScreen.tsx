@@ -2,13 +2,43 @@ import React, { useState } from 'react';
 import { savePlayerProfile, getPlayerProfile } from '../lib/api';
 import { useModalHistory } from '../hooks/useModalHistory';
 
+const isPitcherPosition = (position: string) =>
+  position.includes('투수') || position.includes('(SP)') || position.includes('(RP)') || position.includes('(CP)');
+
+async function hashPassword(plain: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const data = new TextEncoder().encode(plain);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    const hex = Array.from(new Uint8Array(digest))
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `sha256:${hex}`;
+  }
+  return plain;
+}
+
+async function verifyPassword(stored: string | undefined, input: string): Promise<{ valid: boolean; needsMigration: boolean }> {
+  if (!stored) return { valid: false, needsMigration: false };
+  if (stored.startsWith('sha256:')) {
+    const hashed = await hashPassword(input);
+    return { valid: stored === hashed, needsMigration: false };
+  }
+  // Legacy plaintext password compatibility
+  return { valid: stored === input, needsMigration: true };
+}
+
+function stripSensitiveFields(user: any) {
+  if (!user || typeof user !== 'object') return user;
+  const { password: _password, ...safeUser } = user;
+  return safeUser;
+}
+
 export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }) {
   const [isLoginMode, setIsLoginMode] = useState(true);
   useModalHistory(!isLoginMode, () => setIsLoginMode(true));
   const [role, setRole] = useState('player');
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
-  const [linkedPlayer, setLinkedPlayer] = useState('batter');
   const [agentCode, setAgentCode] = useState('');
 
   const [playerName, setPlayerName] = useState('');
@@ -25,7 +55,8 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
 
   const handleRegister = async () => {
     setErrorMsg('');
-    if (!userId || !password) {
+    const trimmedUserId = userId.trim();
+    if (!trimmedUserId || !password) {
       setErrorMsg("아이디와 비밀번호를 모두 입력해 주세요.");
       return;
     }
@@ -34,7 +65,7 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
     let existingUser = null;
     try {
       const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 3000));
-      existingUser = await Promise.race([getPlayerProfile(userId), timeoutPromise]);
+      existingUser = await Promise.race([getPlayerProfile(trimmedUserId), timeoutPromise]);
     } catch (e: any) {
       console.warn("Could not fetch user profile", e);
     }
@@ -45,7 +76,8 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
       return;
     }
 
-    let newUser: any = { userId, password, role, createdAt: new Date().toISOString() };
+    const hashedPassword = await hashPassword(password);
+    let newUser: any = { userId: trimmedUserId, password: hashedPassword, role, createdAt: new Date().toISOString() };
 
     if (role === "player") {
       if (!playerName || !playerPosition || !playerBirthdate || !playerTeam || !playerNumber || !playerHandedness || !playerSalary || !playerJoinYear) {
@@ -53,7 +85,7 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
         setErrorMsg("모든 선수 정보를 입력해 주세요.");
         return;
       }
-      newUser.linkedPlayer = linkedPlayer;
+      newUser.linkedPlayer = isPitcherPosition(playerPosition) ? 'pitcher' : 'batter';
       newUser.playerName = playerName;
       newUser.playerPosition = playerPosition;
       newUser.playerBirthdate = playerBirthdate;
@@ -63,7 +95,8 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
       newUser.playerSalary = playerSalary;
       newUser.playerJoinYear = playerJoinYear;
     } else {
-      if (agentCode !== "AGENT99") {
+      const expectedAgentCode = (import.meta as any).env?.VITE_AGENT_SIGNUP_CODE || "AGENT99";
+      if (agentCode !== expectedAgentCode) {
         setIsLoading(false);
         setErrorMsg("올바른 에이전트 인증 코드를 입력해야 에이전트 가입이 가능합니다.");
         return;
@@ -71,7 +104,7 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
     }
 
     try {
-      await savePlayerProfile(userId, newUser);
+      await savePlayerProfile(trimmedUserId, newUser);
     } catch (e) {
       console.error("Firebase save failed", e);
       setIsLoading(false);
@@ -86,12 +119,13 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
 
   const handleLogin = async () => {
     setErrorMsg('');
-    if (!userId || !password) {
-      setErrorMsg("아이디와 비밀번호를 입력해 주세요.");
+    const trimmedUserId = userId.trim();
+    if (!trimmedUserId || !password) {
+      setErrorMsg("아이디와 비밀번호를 모두 입력해 주세요.");
       return;
     }
 
-    if (userId === "nowiwon" && password === "123") {
+    if (trimmedUserId === "nowiwon" && password === "123") {
       const defaultAgent = { userId: "nowiwon", role: "agent" };
       onLogin(defaultAgent);
       return;
@@ -99,10 +133,17 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
 
     setIsLoading(true);
     try {
-      const user: any = await getPlayerProfile(userId);
-      if (user && user.password === password) {
+      const user: any = await getPlayerProfile(trimmedUserId);
+      const { valid, needsMigration } = await verifyPassword(user?.password, password);
+      if (user && valid) {
+        if (needsMigration) {
+          const upgradedPassword = await hashPassword(password);
+          savePlayerProfile(trimmedUserId, { password: upgradedPassword }).catch((err) => {
+            console.warn("Could not migrate legacy password hash", err);
+          });
+        }
         setIsLoading(false);
-        onLogin({ userId, ...user });
+        onLogin(stripSensitiveFields({ userId: trimmedUserId, ...user }));
         return;
       } else {
         setIsLoading(false);
@@ -282,7 +323,7 @@ export default function AuthScreen({ onLogin }: { onLogin: (user: any) => void }
             {role === 'agent' && (
               <div id="agent-code-section" className="input-group">
                 <span className="material-icons-round">vpn_key</span>
-                <input type="password" placeholder="에이전트 인증 코드 (AGENT99)" value={agentCode} onChange={e => setAgentCode(e.target.value)} />
+                <input type="password" placeholder="에이전트 인증 코드" value={agentCode} onChange={e => setAgentCode(e.target.value)} />
               </div>
             )}
 

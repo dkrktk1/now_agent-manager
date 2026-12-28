@@ -8,14 +8,27 @@ export default function App() {
   useEffect(() => {
     const savedUser = localStorage.getItem('ag_current_user');
     if (savedUser) {
-      setCurrentUser(JSON.parse(savedUser));
+      try {
+        const parsed = JSON.parse(savedUser);
+        if (parsed && typeof parsed === 'object') {
+          const { password: _password, ...safeUser } = parsed;
+          setCurrentUser(safeUser);
+          if ('password' in parsed) {
+            localStorage.setItem('ag_current_user', JSON.stringify(safeUser));
+          }
+        }
+      } catch (e) {
+        console.warn('Could not parse saved user from localStorage', e);
+        localStorage.removeItem('ag_current_user');
+      }
     }
   }, []);
 
   const handleLogin = (user: any) => {
-    setCurrentUser(user);
+    const { password: _password, ...safeUser } = user || {};
+    setCurrentUser(safeUser);
     try {
-      localStorage.setItem('ag_current_user', JSON.stringify(user));
+      localStorage.setItem('ag_current_user', JSON.stringify(safeUser));
     } catch(e) {
       console.warn('Could not save user to localStorage', e);
       // If it fails, try to save a stripped down version or clear
