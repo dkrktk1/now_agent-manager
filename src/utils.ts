@@ -567,3 +567,181 @@ export const rebuildChartsFromSchedules = (player: any) => {
 
   return p;
 };
+
+export interface MonthWeekRange {
+  week: number;
+  startDate: Date;
+  endDate: Date;
+  label: string;
+}
+
+export function getMonthWeekRanges(year: number, month: number, maxDate: Date = new Date()): MonthWeekRange[] {
+  const maxDay = new Date(maxDate.getFullYear(), maxDate.getMonth(), maxDate.getDate(), 0, 0, 0, 0);
+  const firstOfMonth = new Date(year, month - 1, 1, 0, 0, 0, 0);
+  const lastOfMonth = new Date(year, month, 0, 0, 0, 0, 0);
+
+  // Align to calendar week (Sun - Sat)
+  const startCursor = new Date(firstOfMonth);
+  startCursor.setDate(startCursor.getDate() - startCursor.getDay());
+
+  const weeks: MonthWeekRange[] = [];
+  let weekNum = 1;
+
+  while (startCursor.getTime() <= lastOfMonth.getTime()) {
+    const weekStart = new Date(startCursor);
+    const weekEnd = new Date(startCursor);
+    weekEnd.setDate(weekEnd.getDate() + 6);
+
+    // Clamp to month bounds for display label, but keep 7-day window ending on min(weekEnd, maxDay)
+    const displayStart = weekStart.getTime() < firstOfMonth.getTime() ? firstOfMonth : weekStart;
+    const displayEnd = weekEnd.getTime() > lastOfMonth.getTime() ? lastOfMonth : weekEnd;
+
+    if (displayStart.getTime() <= maxDay.getTime()) {
+      const clampedEnd = weekEnd.getTime() > maxDay.getTime() ? maxDay : weekEnd;
+      const fmt = (dt: Date) => `${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')}`;
+      weeks.push({
+        week: weekNum,
+        startDate: new Date(clampedEnd.getFullYear(), clampedEnd.getMonth(), clampedEnd.getDate() - 6, 0, 0, 0, 0),
+        endDate: clampedEnd,
+        label: `${weekNum}주차 (${fmt(displayStart)}~${fmt(displayEnd.getTime() > maxDay.getTime() ? maxDay : displayEnd)})`,
+      });
+    }
+
+    startCursor.setDate(startCursor.getDate() + 7);
+    weekNum++;
+  }
+
+  return weeks;
+}
+
+export function buildChartWindowFromSchedules(
+  schedules: any[],
+  endDateObj: Date,
+  daysCount: number = 7
+) {
+  const now = new Date();
+  const todayObj = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const todayFullStr = formatFullDate(todayObj);
+
+  const normalizedEnd = new Date(endDateObj.getFullYear(), endDateObj.getMonth(), endDateObj.getDate(), 0, 0, 0, 0);
+  const rawSchedules = Array.isArray(schedules) ? schedules : [];
+
+  const sortedSchedules = rawSchedules
+    .filter((s: any) => s && getScheduleDateObj(s, todayObj) !== null)
+    .map((s: any) => {
+      const parsed = getScheduleDateObj(s, todayObj)!;
+      const mStr = String(parsed.getMonth() + 1).padStart(2, '0');
+      const dStr = String(parsed.getDate()).padStart(2, '0');
+      return {
+        ...s,
+        date: `${mStr}/${dStr}`,
+        fullDate: s.fullDate || formatFullDate(parsed),
+      };
+    })
+    .sort((a, b) => (getScheduleDateObj(a, todayObj)?.getTime() || 0) - (getScheduleDateObj(b, todayObj)?.getTime() || 0));
+
+  const dateMap = new Map<string, any>();
+  for (const s of sortedSchedules) {
+    const parsed = getScheduleDateObj(s, todayObj);
+    if (!parsed) continue;
+    const fullKey = formatFullDate(parsed);
+    const existing = dateMap.get(fullKey);
+    const isConditioning = s.title === '[컨디셔닝] 당일 지표 측정' || s.title?.includes('[컨디셔닝]');
+
+    if (!existing) {
+      dateMap.set(fullKey, { ...s });
+    } else if (isConditioning) {
+      const condSleep = (s.sleep !== undefined && s.sleep !== null && Number(s.sleep) > 0) ? Number(s.sleep) : null;
+      const existSleep = (existing.sleep !== undefined && existing.sleep !== null && Number(existing.sleep) > 0) ? Number(existing.sleep) : null;
+      dateMap.set(fullKey, {
+        ...existing,
+        ...s,
+        grip: (s.grip !== undefined && Number(s.grip) > 0) ? s.grip : existing.grip,
+        gripLeft: (s.gripLeft !== undefined && Number(s.gripLeft) > 0) ? s.gripLeft : existing.gripLeft,
+        gripRight: (s.gripRight !== undefined && Number(s.gripRight) > 0) ? s.gripRight : existing.gripRight,
+        sleep: condSleep !== null ? condSleep : existSleep,
+        sleepStart: condSleep !== null ? s.sleepStart : (existSleep !== null ? existing.sleepStart : ''),
+        sleepEnd: condSleep !== null ? s.sleepEnd : (existSleep !== null ? existing.sleepEnd : ''),
+        rpe: (s.rpe !== undefined && Number(s.rpe) > 0) ? s.rpe : existing.rpe,
+        duration: (s.duration !== undefined && Number(s.duration) > 0) ? s.duration : existing.duration,
+        sessions: s.sessions || existing.sessions,
+      });
+    } else {
+      if ((!existing.gripLeft || existing.gripLeft === 0) && s.gripLeft) existing.gripLeft = s.gripLeft;
+      if ((!existing.gripRight || existing.gripRight === 0) && s.gripRight) existing.gripRight = s.gripRight;
+      if ((!existing.grip || existing.grip === 0) && s.grip) existing.grip = s.grip;
+      if ((!existing.sleep || existing.sleep === 0) && s.sleep && Number(s.sleep) > 0) existing.sleep = Number(s.sleep);
+      if (!existing.sleepStart && s.sleepStart) existing.sleepStart = s.sleepStart;
+      if (!existing.sleepEnd && s.sleepEnd) existing.sleepEnd = s.sleepEnd;
+      if ((!existing.rpe || existing.rpe === 0) && s.rpe) existing.rpe = s.rpe;
+      if ((!existing.duration || existing.duration === 0) && s.duration) existing.duration = s.duration;
+    }
+  }
+
+  const windowDays: { fullDateStr: string; dateStr: string; label: string; dateObj: Date; event: any }[] = [];
+  for (let i = daysCount - 1; i >= 0; i--) {
+    const dayObj = new Date(normalizedEnd.getFullYear(), normalizedEnd.getMonth(), normalizedEnd.getDate() - i, 0, 0, 0, 0);
+    const mStr = String(dayObj.getMonth() + 1).padStart(2, '0');
+    const dStr = String(dayObj.getDate()).padStart(2, '0');
+    const dateStr = `${mStr}/${dStr}`;
+    const fullDateStr = formatFullDate(dayObj);
+    const label = fullDateStr === todayFullStr ? '오늘' : dateStr;
+    windowDays.push({
+      fullDateStr,
+      dateStr,
+      label,
+      dateObj: dayObj,
+      event: dateMap.get(fullDateStr) || null,
+    });
+  }
+
+  const firstDate = getFirstTrainingDate(sortedSchedules, normalizedEnd);
+
+  const acwrData = windowDays.map(({ fullDateStr, label, dateObj }) => {
+    let diffDays = 0;
+    if (firstDate) {
+      diffDays = Math.floor((dateObj.getTime() - firstDate.getTime()) / (1000 * 60 * 60 * 24));
+    }
+    const calculatedAcwr = firstDate && diffDays >= 21 ? calculateACWR(sortedSchedules, fullDateStr) : 0;
+    return {
+      date: label,
+      fullDate: fullDateStr,
+      acwr: calculatedAcwr,
+    };
+  });
+
+  const gripData = windowDays.map(({ label, fullDateStr, event }) => {
+    const val = event ? (Number(event.grip) || ((Number(event.gripLeft || 0) + Number(event.gripRight || 0)) / 2) || 0) : 0;
+    const left = event ? (Number(event.gripLeft) || Number(event.grip) || 0) : 0;
+    const right = event ? (Number(event.gripRight) || Number(event.grip) || 0) : 0;
+    return {
+      name: label,
+      fullDate: fullDateStr,
+      left,
+      right,
+      value: val,
+    };
+  });
+
+  const sleepData = windowDays.map(({ label, fullDateStr, event }) => {
+    const sleepVal = event && event.sleep !== null && event.sleep !== undefined ? Number(event.sleep) : 0;
+    return {
+      date: label,
+      fullDate: fullDateStr,
+      sleepDuration: sleepVal > 0 ? sleepVal : null,
+    };
+  });
+
+  const startDay = windowDays[0];
+  const endDay = windowDays[windowDays.length - 1];
+  const rangeLabel = `${startDay.dateObj.getFullYear()}.${startDay.dateStr} ~ ${endDay.label}`;
+
+  return {
+    acwrData,
+    gripData,
+    sleepData,
+    rangeLabel,
+    hasAnyAcwr: acwrData.some(d => d.acwr > 0),
+    isTodayWindow: endDay.fullDateStr === todayFullStr,
+  };
+}

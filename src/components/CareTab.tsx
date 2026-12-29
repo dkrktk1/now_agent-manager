@@ -13,8 +13,9 @@ import {
   ReferenceArea,
   ResponsiveContainer
 } from 'recharts';
-import { downloadSampleCSV, rebuildChartsFromSchedules, isAcwrSufficient, calculateACWR, parseToDateObj, getFirstTrainingDate, calculateGripBaselineAvg, formatFullDate, getScheduleDateObj } from '../utils';
+import { downloadSampleCSV, rebuildChartsFromSchedules, isAcwrSufficient, calculateACWR, parseToDateObj, getFirstTrainingDate, calculateGripBaselineAvg, formatFullDate, getScheduleDateObj, buildChartWindowFromSchedules } from '../utils';
 import ComprehensiveStatusDashboard, { evaluateBedtime } from './ComprehensiveStatusDashboard';
+import ChartPeriodNavigator from './ChartPeriodNavigator';
 import { useModalHistory } from '../hooks/useModalHistory';
 
 const getRpeText = (rpe: number | string) => {
@@ -172,6 +173,14 @@ const TimeSelect = ({ value, onChange, label }: { value: string, onChange: (val:
 export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: { player: any, isAgent: boolean, onUpdatePlayer: (newData: any) => void, key?: string }) {
   const player = React.useMemo(() => rebuildChartsFromSchedules(rawPlayer), [rawPlayer]);
   const [isDailyLogOpen, setIsDailyLogOpen] = useState(false);
+
+  const getTodayStart = () => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  };
+  const [acwrEndDate, setAcwrEndDate] = useState<Date>(getTodayStart);
+  const [gripEndDate, setGripEndDate] = useState<Date>(getTodayStart);
+  const [sleepEndDate, setSleepEndDate] = useState<Date>(getTodayStart);
   
   const [showPastGripModal, setShowPastGripModal] = useState(false);
   const [pastGripYear, setPastGripYear] = useState<string>(new Date().getFullYear().toString());
@@ -563,39 +572,28 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
   const acwrStatusIcon = (!isAcwrSufficientData || latestAcwr === 0) ? 'analytics' : isAcwrEmpty ? 'info' : latestAcwr >= 1.5 ? 'warning' : latestAcwr >= 1.3 ? 'warning' : 'check_circle';
   const acwrStatusText = (!isAcwrSufficientData || latestAcwr === 0) ? '기준 부하량 분석 중' : isAcwrEmpty ? '측정값 없음' : latestAcwr >= 1.5 ? '부상 위험' : latestAcwr >= 1.3 ? '주의' : '최적';
 
-  const acwrChartData = (player.acwrGraphData || []).slice(-7).map((item: any) => {
-    const targetDateStr = item.date === '오늘' ? todayDateStr : item.date;
-    const targetDate = parseToDateObj(targetDateStr, todayObj) || new Date();
+  const acwrWindow = React.useMemo(
+    () => buildChartWindowFromSchedules(player?.schedules || [], acwrEndDate, 7),
+    [player?.schedules, acwrEndDate]
+  );
+  const gripWindow = React.useMemo(
+    () => buildChartWindowFromSchedules(player?.schedules || [], gripEndDate, 7),
+    [player?.schedules, gripEndDate]
+  );
+  const sleepWindow = React.useMemo(
+    () => buildChartWindowFromSchedules(player?.schedules || [], sleepEndDate, 7),
+    [player?.schedules, sleepEndDate]
+  );
 
-    // 1. 최초 기록일(firstDate)과 현재 점을 찍을 날짜(targetDate)의 경과 일수 계산
-    let diffDays = 0;
-    if (firstDate) {
-      const diffTime = new Date(targetDate).getTime() - new Date(firstDate).getTime();
-      diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-    }
-
-    let calculatedAcwr = 0; // ACWR 기본값을 무조건 0으로 강제 설정
-
-    // 2. 21일이 경과했을 때만 진짜 계산식을 실행하도록 락(Lock) 걸기
-    if (firstDate && diffDays >= 21) {
-      // [이곳에만 기존의 급성 부하 / 만성 부하 계산 코드를 넣어서 calculatedAcwr 변수에 할당할 것]
-      calculatedAcwr = calculateACWR(player.schedules || [], targetDateStr);
-    }
-
-    // 3. 데이터 반환 (21일 미만인 날짜는 calculatedAcwr가 0인 상태로 반환됨)
-    return {
-      ...item,
-      date: item.date, // 차트 x축 날짜
-      acwr: calculatedAcwr // 21일 미만이면 무조건 0, 이상이면 정상 계산값
-    };
-  });
-
+  const acwrChartData = acwrWindow.acwrData;
   const maxAcwrVal = Math.max(2.0, ...acwrChartData.map((d: any) => d.acwr || 0));
   const acwrYAxisMax = maxAcwrVal > 2.0 ? Math.ceil(maxAcwrVal * 2) / 2 : 2.0;
   const acwrYAxisTicks = [0, 0.5, 0.8, 1.3, 1.5];
   for (let i = 2.0; i <= acwrYAxisMax; i += 0.5) {
     acwrYAxisTicks.push(i);
   }
+
+  const gripHasValues = gripWindow.gripData.some((d: any) => d.left > 0 || d.right > 0);
 
   const rawLatestSleep = player.sleepChartData?.length ? player.sleepChartData[player.sleepChartData.length - 1].sleepDuration : 0;
   const latestSleep = rawLatestSleep !== null && rawLatestSleep !== undefined && Number(rawLatestSleep) > 0 ? Number(rawLatestSleep) : 0;
@@ -1018,187 +1016,210 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
         </div>
 
       <div className="card-chart">
-        <div className="flex flex-col gap-2 mb-4">
-          <h4 className="text-left m-0 text-[13px]">최근 7일 ACWR (급성/만성 부하 비율) 추이</h4>
-          <div className="flex justify-end">
-            <button 
-              onClick={() => setShowPastAcwrModal(true)}
-              className="flex items-center gap-1.5 text-gray-400 hover:text-white font-bold text-[13px] transition-colors shrink-0"
-            >
-              <span className="material-icons-round text-[18px]">history</span>
-              지난 기록 보기
-            </button>
-          </div>
+        <div className="flex justify-between items-center gap-2 mb-3">
+          <h4 className="text-left m-0 text-[13px]">
+            {acwrWindow.isTodayWindow ? '최근 7일 ACWR (급성/만성 부하 비율) 추이' : 'ACWR (급성/만성 부하 비율) 추이'}
+          </h4>
+          <button 
+            onClick={() => setShowPastAcwrModal(true)}
+            className="flex items-center gap-1 text-gray-400 hover:text-white font-bold text-[12px] transition-colors shrink-0"
+          >
+            <span className="material-icons-round text-[16px]">history</span>
+            목록 보기
+          </button>
         </div>
-        {!isAcwrSufficientData ? (
-          <div className="h-[280px] w-full flex flex-col items-center justify-center bg-black/20 rounded-xl p-6 text-center border border-white/5 my-2">
-            <span className="material-icons-round text-yellow-400 text-4xl mb-2">analytics</span>
-            <h5 className="text-white text-sm font-bold mb-1">기준 부하량 분석 중</h5>
-            <p className="text-gray-400 text-xs max-w-md leading-relaxed">
-              선수의 급성/만성 부하 비율(ACWR)을 정확하게 산출하기 위해 <strong>최소 3주(21일)</strong> 동안의 훈련 데이터 누적이 필요합니다.
-            </p>
-            <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 bg-yellow-500/10 text-yellow-400 rounded-full text-[11px] font-semibold border border-yellow-500/20">
-              <span className="material-icons-round text-[13px]">schedule</span>
-              데이터 수집 진행 중 (최소 3주 필요)
+        <ChartPeriodNavigator
+          endDate={acwrEndDate}
+          onChangeEndDate={setAcwrEndDate}
+          rangeLabel={acwrWindow.rangeLabel}
+          isTodayWindow={acwrWindow.isTodayWindow}
+          schedules={player?.schedules || []}
+        >
+          {(!isAcwrSufficientData && !acwrWindow.hasAnyAcwr) ? (
+            <div className="h-[280px] w-full flex flex-col items-center justify-center bg-black/20 rounded-xl p-6 text-center border border-white/5 my-2">
+              <span className="material-icons-round text-yellow-400 text-4xl mb-2">analytics</span>
+              <h5 className="text-white text-sm font-bold mb-1">기준 부하량 분석 중</h5>
+              <p className="text-gray-400 text-xs max-w-md leading-relaxed">
+                선수의 급성/만성 부하 비율(ACWR)을 정확하게 산출하기 위해 <strong>최소 3주(21일)</strong> 동안의 훈련 데이터 누적이 필요합니다.
+              </p>
+              <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 bg-yellow-500/10 text-yellow-400 rounded-full text-[11px] font-semibold border border-yellow-500/20">
+                <span className="material-icons-round text-[13px]">schedule</span>
+                데이터 수집 진행 중 (최소 3주 필요)
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="h-[300px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={acwrChartData}
-                margin={{ top: 10, right: 30, left: 0, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" vertical={false} />
-                <XAxis dataKey="date" stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dy={10} />
-                <YAxis domain={[0, acwrYAxisMax]} ticks={acwrYAxisTicks} stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dx={-10} />
-                <Tooltip content={<CustomTooltip />} />
-                <ReferenceArea y1={0} y2={0.8} {...{fill: "rgba(255,255,255,0.05)", fillOpacity: 1}} />
-                <ReferenceArea y1={0.8} y2={1.3} {...{fill: "#4ade80", fillOpacity: 0.15}} />
-                <ReferenceArea y1={1.3} y2={1.5} {...{fill: "#facc15", fillOpacity: 0.15}} />
-                <ReferenceArea y1={1.5} y2={acwrYAxisMax} {...{fill: "#ef4444", fillOpacity: 0.15}} />
-                <Line type="monotone" dataKey="acwr" stroke="#8E9AA8" strokeWidth={3} dot={<CustomDot />} activeDot={<CustomActiveDot />} name="ACWR" />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        )}
+          ) : (
+            <div className="h-[300px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={acwrChartData}
+                  margin={{ top: 10, right: 30, left: 0, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" vertical={false} />
+                  <XAxis dataKey="date" stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dy={10} />
+                  <YAxis domain={[0, acwrYAxisMax]} ticks={acwrYAxisTicks} stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dx={-10} />
+                  <Tooltip content={<CustomTooltip />} />
+                  <ReferenceArea y1={0} y2={0.8} {...{fill: "rgba(255,255,255,0.05)", fillOpacity: 1}} />
+                  <ReferenceArea y1={0.8} y2={1.3} {...{fill: "#4ade80", fillOpacity: 0.15}} />
+                  <ReferenceArea y1={1.3} y2={1.5} {...{fill: "#facc15", fillOpacity: 0.15}} />
+                  <ReferenceArea y1={1.5} y2={acwrYAxisMax} {...{fill: "#ef4444", fillOpacity: 0.15}} />
+                  <Line type="monotone" dataKey="acwr" stroke="#8E9AA8" strokeWidth={3} dot={<CustomDot />} activeDot={<CustomActiveDot />} name="ACWR" />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </ChartPeriodNavigator>
         <div className="flex flex-wrap gap-x-3 gap-y-2 mt-3 justify-center">
           <div className="flex items-start gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#4ade80] opacity-50 shrink-0 mt-[4px]"></span><div className="text-[11px] sm:text-xs text-gray-400 flex flex-col leading-tight"><span className="whitespace-nowrap font-medium text-gray-300">최적 훈련 구간</span><span className="whitespace-nowrap">(0.8 ~ 1.3)</span></div></div>
           <div className="flex items-start gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#facc15] opacity-50 shrink-0 mt-[4px]"></span><div className="text-[11px] sm:text-xs text-gray-400 flex flex-col leading-tight"><span className="whitespace-nowrap font-medium text-gray-300">주의 요망</span><span className="whitespace-nowrap">(1.3 ~ 1.5)</span></div></div>
           <div className="flex items-start gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#ef4444] opacity-50 shrink-0 mt-[4px]"></span><div className="text-[11px] sm:text-xs text-gray-400 flex flex-col leading-tight"><span className="whitespace-nowrap font-medium text-gray-300">부상 위험 극대화</span><span className="whitespace-nowrap">(1.5 이상)</span></div></div>
         </div>
       </div>
+
       <div className="card-chart">
-        <div className="chart-header flex justify-between items-center mb-4">
-          <h4 className="text-[13px]" style={{ marginBottom: 0 }}>최근 7일 악력 추이</h4>
+        <div className="chart-header flex justify-between items-center mb-3">
+          <h4 className="text-[13px]" style={{ marginBottom: 0 }}>
+            {gripWindow.isTodayWindow ? '최근 7일 악력 추이' : '악력 추이'}
+          </h4>
           <button 
             onClick={() => setShowPastGripModal(true)}
-            className="flex items-center gap-1.5 text-gray-400 hover:text-white font-bold text-[13px] transition-colors"
+            className="flex items-center gap-1 text-gray-400 hover:text-white font-bold text-[12px] transition-colors shrink-0"
           >
-            <span className="material-icons-round text-[18px]">history</span>
-            지난 기록 보기
+            <span className="material-icons-round text-[16px]">history</span>
+            목록 보기
           </button>
         </div>
-        <div className="h-[280px] w-full mt-4">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={player?.gripChartData?.labels?.map((label: string, idx: number) => ({
-                name: label,
-                left: player?.gripChartData?.leftValues?.[idx] || player?.gripChartData?.values?.[idx] || 0,
-                right: player?.gripChartData?.rightValues?.[idx] || player?.gripChartData?.values?.[idx] || 0
-              })) || []}
-              margin={{ top: 30, right: 10, left: -25, bottom: 0 }}
-              barGap={2}
-              barCategoryGap="20%"
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-              <XAxis dataKey="name" stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dy={10} />
-              <YAxis 
-                domain={[(dataMin: number) => Math.max(0, Math.floor(dataMin - 5)), (dataMax: number) => Math.ceil(dataMax + 5)]} 
-                stroke="#8E9AA8" 
-                tick={{ fill: '#8E9AA8', fontSize: 12 }} 
-                axisLine={false} 
-                tickLine={false} 
-                dx={-10} 
-                width={30}
-              />
-              <Bar dataKey="left" radius={[4, 4, 4, 4]} maxBarSize={16}>
-                {
-                  (player?.gripChartData?.labels || []).map((label: string, index: number) => {
-                    const isToday = label === "오늘";
-                    const fillColor = isToday ? "#FFFFFF" : "rgba(156, 163, 175, 0.4)";
-                    const strokeColor = isToday ? "#FFFFFF" : "#9CA3AF";
-                    return (
-                      <Cell key={`cell-left-${index}`} fill={fillColor} stroke={strokeColor} strokeWidth={1.5} />
-                    );
-                  })
-                }
-                <LabelList 
-                  dataKey="left" 
-                  position="top" 
-                  content={(props: any) => {
-                    const { x, y, width, value, index } = props;
-                    if (!value || Number(value) <= 0) return null;
-                    const isToday = player?.gripChartData?.labels?.[index] === "오늘";
-                    return (
-                      <g>
-                        <text x={x + width / 2 - 2} y={y - 18} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={10} fontWeight="bold" textAnchor="middle">
-                          좌
-                        </text>
-                        <text x={x + width / 2 - 2} y={y - 6} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={11} fontWeight="bold" textAnchor="middle">
-                          {value}
-                        </text>
-                      </g>
-                    );
-                  }}
+        <ChartPeriodNavigator
+          endDate={gripEndDate}
+          onChangeEndDate={setGripEndDate}
+          rangeLabel={gripWindow.rangeLabel}
+          isTodayWindow={gripWindow.isTodayWindow}
+          schedules={player?.schedules || []}
+        >
+          <div className="h-[280px] w-full mt-2">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={gripWindow.gripData}
+                margin={{ top: 30, right: 10, left: -25, bottom: 0 }}
+                barGap={2}
+                barCategoryGap="20%"
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
+                <XAxis dataKey="name" stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dy={10} />
+                <YAxis 
+                  domain={gripHasValues ? [(dataMin: number) => Math.max(0, Math.floor(dataMin - 5)), (dataMax: number) => Math.ceil(dataMax + 5)] : [0, 60]} 
+                  stroke="#8E9AA8" 
+                  tick={{ fill: '#8E9AA8', fontSize: 12 }} 
+                  axisLine={false} 
+                  tickLine={false} 
+                  dx={-10} 
+                  width={30}
                 />
-              </Bar>
-              <Bar dataKey="right" radius={[4, 4, 4, 4]} maxBarSize={16}>
-                {
-                  (player?.gripChartData?.labels || []).map((label: string, index: number) => {
-                    const isToday = label === "오늘";
-                    const fillColor = isToday ? "#FFFFFF" : "rgba(156, 163, 175, 0.4)";
-                    const strokeColor = isToday ? "#FFFFFF" : "#9CA3AF";
-                    return (
-                      <Cell key={`cell-right-${index}`} fill={fillColor} stroke={strokeColor} strokeWidth={1.5} />
-                    );
-                  })
-                }
-                <LabelList 
-                  dataKey="right" 
-                  position="top" 
-                  content={(props: any) => {
-                    const { x, y, width, value, index } = props;
-                    if (!value || Number(value) <= 0) return null;
-                    const isToday = player?.gripChartData?.labels?.[index] === "오늘";
-                    return (
-                      <g>
-                        <text x={x + width / 2 + 2} y={y - 18} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={10} fontWeight="bold" textAnchor="middle">
-                          우
-                        </text>
-                        <text x={x + width / 2 + 2} y={y - 6} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={11} fontWeight="bold" textAnchor="middle">
-                          {value}
-                        </text>
-                      </g>
-                    );
-                  }}
-                />
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+                <Bar dataKey="left" radius={[4, 4, 4, 4]} maxBarSize={16}>
+                  {
+                    gripWindow.gripData.map((entry: any, index: number) => {
+                      const isToday = entry.name === "오늘";
+                      const fillColor = isToday ? "#FFFFFF" : "rgba(156, 163, 175, 0.4)";
+                      const strokeColor = isToday ? "#FFFFFF" : "#9CA3AF";
+                      return (
+                        <Cell key={`cell-left-${index}`} fill={fillColor} stroke={strokeColor} strokeWidth={1.5} />
+                      );
+                    })
+                  }
+                  <LabelList 
+                    dataKey="left" 
+                    position="top" 
+                    content={(props: any) => {
+                      const { x, y, width, value, index } = props;
+                      if (!value || Number(value) <= 0) return null;
+                      const isToday = gripWindow.gripData[index]?.name === "오늘";
+                      return (
+                        <g>
+                          <text x={x + width / 2 - 2} y={y - 18} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={10} fontWeight="bold" textAnchor="middle">
+                            좌
+                          </text>
+                          <text x={x + width / 2 - 2} y={y - 6} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={11} fontWeight="bold" textAnchor="middle">
+                            {value}
+                          </text>
+                        </g>
+                      );
+                    }}
+                  />
+                </Bar>
+                <Bar dataKey="right" radius={[4, 4, 4, 4]} maxBarSize={16}>
+                  {
+                    gripWindow.gripData.map((entry: any, index: number) => {
+                      const isToday = entry.name === "오늘";
+                      const fillColor = isToday ? "#FFFFFF" : "rgba(156, 163, 175, 0.4)";
+                      const strokeColor = isToday ? "#FFFFFF" : "#9CA3AF";
+                      return (
+                        <Cell key={`cell-right-${index}`} fill={fillColor} stroke={strokeColor} strokeWidth={1.5} />
+                      );
+                    })
+                  }
+                  <LabelList 
+                    dataKey="right" 
+                    position="top" 
+                    content={(props: any) => {
+                      const { x, y, width, value, index } = props;
+                      if (!value || Number(value) <= 0) return null;
+                      const isToday = gripWindow.gripData[index]?.name === "오늘";
+                      return (
+                        <g>
+                          <text x={x + width / 2 + 2} y={y - 18} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={10} fontWeight="bold" textAnchor="middle">
+                            우
+                          </text>
+                          <text x={x + width / 2 + 2} y={y - 6} fill={isToday ? "#FFFFFF" : "#9CA3AF"} fontSize={11} fontWeight="bold" textAnchor="middle">
+                            {value}
+                          </text>
+                        </g>
+                      );
+                    }}
+                  />
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </ChartPeriodNavigator>
       </div>
 
       <div className="card-chart">
-        <div className="flex flex-col gap-2 mb-4">
-          <h4 className="text-left m-0 text-[13px]">최근 7일 수면 패턴 (Sleep Trend)</h4>
-          <div className="flex justify-end">
-            <button 
-              onClick={() => setShowPastSleepModal(true)}
-              className="flex items-center gap-1.5 text-gray-400 hover:text-white font-bold text-[13px] transition-colors"
-            >
-              <span className="material-icons-round text-[18px]">history</span>
-              지난 기록 보기
-            </button>
+        <div className="flex justify-between items-center gap-2 mb-3">
+          <h4 className="text-left m-0 text-[13px]">
+            {sleepWindow.isTodayWindow ? '최근 7일 수면 패턴 (Sleep Trend)' : '수면 패턴 (Sleep Trend)'}
+          </h4>
+          <button 
+            onClick={() => setShowPastSleepModal(true)}
+            className="flex items-center gap-1 text-gray-400 hover:text-white font-bold text-[12px] transition-colors shrink-0"
+          >
+            <span className="material-icons-round text-[16px]">history</span>
+            목록 보기
+          </button>
+        </div>
+        <ChartPeriodNavigator
+          endDate={sleepEndDate}
+          onChangeEndDate={setSleepEndDate}
+          rangeLabel={sleepWindow.rangeLabel}
+          isTodayWindow={sleepWindow.isTodayWindow}
+          schedules={player?.schedules || []}
+        >
+          <div className="h-[300px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={sleepWindow.sleepData}
+                margin={{ top: 10, right: 30, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" vertical={false} />
+                <XAxis dataKey="date" stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dy={10} />
+                <YAxis domain={[3.0, 12.0]} ticks={[3, 6, 7, 8, 10, 12]} stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dx={-10} unit="시간" />
+                <Tooltip content={<SleepCustomTooltip />} />
+                <ReferenceArea y1={3.0} y2={6.0} {...{fill: "#ef4444", fillOpacity: 0.15}} />
+                <ReferenceArea y1={6.0} y2={7.0} {...{fill: "#facc15", fillOpacity: 0.12}} />
+                <ReferenceArea y1={7.0} y2={12.0} {...{fill: "#4ade80", fillOpacity: 0.15}} />
+                <Line type="monotone" dataKey="sleepDuration" connectNulls={true} stroke="#8E9AA8" strokeWidth={3} dot={<SleepCustomDot />} activeDot={<SleepCustomActiveDot />} name="수면 시간" />
+              </LineChart>
+            </ResponsiveContainer>
           </div>
-        </div>
-        <div className="h-[300px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart
-              data={player.sleepChartData || []}
-              margin={{ top: 10, right: 30, left: 0, bottom: 0 }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" vertical={false} />
-              <XAxis dataKey="date" stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dy={10} />
-              <YAxis domain={[3.0, 12.0]} ticks={[3, 6, 7, 8, 10, 12]} stroke="#8E9AA8" tick={{ fill: '#8E9AA8', fontSize: 12 }} axisLine={false} tickLine={false} dx={-10} unit="시간" />
-              <Tooltip content={<SleepCustomTooltip />} />
-              <ReferenceArea y1={3.0} y2={6.0} {...{fill: "#ef4444", fillOpacity: 0.15}} />
-              <ReferenceArea y1={6.0} y2={7.0} {...{fill: "#facc15", fillOpacity: 0.12}} />
-              <ReferenceArea y1={7.0} y2={12.0} {...{fill: "#4ade80", fillOpacity: 0.15}} />
-              <Line type="monotone" dataKey="sleepDuration" connectNulls={true} stroke="#8E9AA8" strokeWidth={3} dot={<SleepCustomDot />} activeDot={<SleepCustomActiveDot />} name="수면 시간" />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
+        </ChartPeriodNavigator>
         <div className="flex gap-2 mt-2 justify-center">
           <div className="flex items-start gap-1.5"><span className="w-3 h-3 rounded-full bg-[#ef4444] opacity-50 mt-[3px]"></span><span className="text-xs text-gray-400">수면 부족<br />(6시간 미만)</span></div>
           <div className="flex items-start gap-1.5"><span className="w-3 h-3 rounded-full bg-[#facc15] opacity-50 mt-[3px]"></span><span className="text-xs text-gray-400">주의<br />(6~7시간 미만)</span></div>
