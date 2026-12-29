@@ -1,4 +1,4 @@
-import React, { useRef, useMemo } from 'react';
+import React, { useRef, useMemo, useState } from 'react';
 import { getMonthWeekRanges, formatFullDate, getScheduleDateObj } from '../utils';
 
 interface ChartPeriodNavigatorProps {
@@ -10,6 +10,8 @@ interface ChartPeriodNavigatorProps {
   children: React.ReactNode;
 }
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 export default function ChartPeriodNavigator({
   endDate,
   onChangeEndDate,
@@ -18,12 +20,48 @@ export default function ChartPeriodNavigator({
   schedules = [],
   children,
 }: ChartPeriodNavigatorProps) {
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startEndTime: number;
+    lastAppliedTime: number;
+    lockedAxis: 'x' | 'y' | null;
+  } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
 
   const todayObj = useMemo(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
   }, []);
+
+  // Determine earliest selectable date for the continuous slider (at least 180 days back or earliest record)
+  const minDateObj = useMemo(() => {
+    let earliest = new Date(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate() - 180, 0, 0, 0, 0);
+    if (Array.isArray(schedules)) {
+      schedules.forEach((s) => {
+        const parsed = getScheduleDateObj(s, todayObj);
+        if (parsed && parsed.getTime() < earliest.getTime()) {
+          earliest = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate(), 0, 0, 0, 0);
+        }
+      });
+    }
+    if (endDate.getTime() < earliest.getTime()) {
+      earliest = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 0, 0, 0, 0);
+    }
+    return earliest;
+  }, [schedules, todayObj, endDate]);
+
+  const totalSliderDays = useMemo(
+    () => Math.max(1, Math.round((todayObj.getTime() - minDateObj.getTime()) / MS_PER_DAY)),
+    [todayObj, minDateObj]
+  );
+
+  const currentSliderDay = useMemo(() => {
+    const diff = Math.round((endDate.getTime() - minDateObj.getTime()) / MS_PER_DAY);
+    return Math.min(totalSliderDays, Math.max(0, diff));
+  }, [endDate, minDateObj, totalSliderDays]);
 
   // Build available Year-Month list: last 12 months + any earlier months present in schedules
   const monthOptions = useMemo(() => {
@@ -40,7 +78,6 @@ export default function ChartPeriodNavigator({
         }
       });
     }
-    // Always include current endDate's month
     set.add(`${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}`);
 
     return Array.from(set)
@@ -65,20 +102,19 @@ export default function ChartPeriodNavigator({
     const endFull = formatFullDate(endDate);
     const exact = weekRanges.find((w) => formatFullDate(w.endDate) === endFull);
     if (exact) return String(exact.week);
-    // Find week whose range contains endDate
-    const containing = weekRanges.find(
-      (w) => endDate.getTime() >= w.startDate.getTime() && endDate.getTime() <= w.endDate.getTime()
-    );
-    return containing ? String(containing.week) : 'custom';
+    return 'custom';
   }, [isTodayWindow, endDate, weekRanges]);
+
+  const clampDate = (target: Date) => {
+    const normalized = new Date(target.getFullYear(), target.getMonth(), target.getDate(), 0, 0, 0, 0);
+    if (normalized.getTime() > todayObj.getTime()) return todayObj;
+    if (normalized.getTime() < minDateObj.getTime()) return minDateObj;
+    return normalized;
+  };
 
   const handleShiftDays = (deltaDays: number) => {
     const next = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() + deltaDays, 0, 0, 0, 0);
-    if (next.getTime() > todayObj.getTime()) {
-      onChangeEndDate(todayObj);
-    } else {
-      onChangeEndDate(next);
-    }
+    onChangeEndDate(clampDate(next));
   };
 
   const handleMonthChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -103,26 +139,77 @@ export default function ChartPeriodNavigator({
     }
   };
 
-  const handleTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
-    touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  const handleSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const dayIdx = Number(e.target.value);
+    const next = new Date(minDateObj.getFullYear(), minDateObj.getMonth(), minDateObj.getDate() + dayIdx, 0, 0, 0, 0);
+    onChangeEndDate(clampDate(next));
   };
 
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    if (!touchStartRef.current || e.changedTouches.length !== 1) return;
-    const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
-    const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
-    touchStartRef.current = null;
+  // Continuous pointer drag panning (works with both mouse click-drag and touch drag)
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startEndTime: endDate.getTime(),
+      lastAppliedTime: endDate.getTime(),
+      lockedAxis: null,
+    };
+  };
 
-    // Horizontal swipe threshold (avoid interfering with vertical scroll)
-    if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      if (dx > 0) {
-        // Swiped right -> view older (previous 7 days)
-        handleShiftDays(-7);
-      } else if (!isTodayWindow) {
-        // Swiped left -> view newer (next 7 days)
-        handleShiftDays(7);
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragStateRef.current;
+    if (!state || state.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+
+    if (state.lockedAxis === null) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+        // User is scrolling vertically; release horizontal drag tracking
+        state.lockedAxis = 'y';
+        return;
       }
+      state.lockedAxis = 'x';
+      setIsDragging(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is not supported
+      }
+    }
+
+    if (state.lockedAxis !== 'x') return;
+
+    const width = containerRef.current?.clientWidth || 300;
+    const pxPerDay = Math.max(24, width / 7);
+    // Dragging right (dx > 0) reveals older dates on the left (shift endDate backwards)
+    const dayDelta = Math.round(dx / pxPerDay);
+    const candidate = new Date(state.startEndTime);
+    candidate.setDate(candidate.getDate() - dayDelta);
+    const clamped = clampDate(candidate);
+
+    if (clamped.getTime() !== state.lastAppliedTime) {
+      state.lastAppliedTime = clamped.getTime();
+      onChangeEndDate(clamped);
+    }
+  };
+
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragStateRef.current;
+    if (!state || state.pointerId !== e.pointerId) return;
+    dragStateRef.current = null;
+    if (isDragging) {
+      setIsDragging(false);
+    }
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
     }
   };
 
@@ -160,7 +247,7 @@ export default function ChartPeriodNavigator({
             </option>
             {selectedWeekValue === 'custom' && (
               <option value="custom" className="bg-[#1e293b] text-white">
-                선택 구간 (7일)
+                이동 중 ({rangeLabel.split('.').slice(1).join('.') || rangeLabel})
               </option>
             )}
             {weekRanges.map((w) => (
@@ -185,47 +272,70 @@ export default function ChartPeriodNavigator({
         )}
       </div>
 
-      {/* Left / Right Slide Arrow Bar */}
-      <div className="flex items-center justify-between bg-black/25 border border-white/5 rounded-xl px-1.5 py-1">
-        <button
-          type="button"
-          onClick={() => handleShiftDays(-7)}
-          aria-label="이전 7일 보기"
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-        >
-          <span className="material-icons-round text-[20px]">chevron_left</span>
-        </button>
-
-        <div className="flex items-center gap-1.5 text-[12px] font-bold text-gray-200 select-none">
-          <span>{rangeLabel}</span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => handleShiftDays(7)}
-          disabled={isTodayWindow}
-          aria-label="다음 7일 보기"
-          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-            isTodayWindow
-              ? 'text-gray-600 cursor-not-allowed'
-              : 'text-gray-300 hover:text-white hover:bg-white/10 cursor-pointer'
-          }`}
-        >
-          <span className="material-icons-round text-[20px]">chevron_right</span>
-        </button>
-      </div>
-
-      {/* Swipeable Chart Area */}
+      {/* Continuous Draggable Chart Area */}
       <div
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        className="touch-pan-y select-none"
+        ref={containerRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        className={`touch-pan-y select-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       >
         {children}
       </div>
 
-      <div className="text-[10px] text-gray-500 text-center -mt-1">
-        좌우로 밀거나 화살표·드롭다운으로 이전 기록을 확인하세요
+      {/* Continuous Timeline Slider + 1-Day Stepper Bar */}
+      <div className="flex flex-col gap-1.5 bg-black/25 border border-white/5 rounded-xl px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => handleShiftDays(-1)}
+            disabled={currentSliderDay <= 0}
+            aria-label="하루 이전으로 이동"
+            className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors ${
+              currentSliderDay <= 0
+                ? 'text-gray-600 cursor-not-allowed'
+                : 'text-gray-300 hover:text-white hover:bg-white/10 cursor-pointer'
+            }`}
+          >
+            <span className="material-icons-round text-[18px]">chevron_left</span>
+          </button>
+
+          <span className="text-[12px] font-bold text-gray-200 select-none">
+            {rangeLabel}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => handleShiftDays(1)}
+            disabled={isTodayWindow}
+            aria-label="하루 다음으로 이동"
+            className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors ${
+              isTodayWindow
+                ? 'text-gray-600 cursor-not-allowed'
+                : 'text-gray-300 hover:text-white hover:bg-white/10 cursor-pointer'
+            }`}
+          >
+            <span className="material-icons-round text-[18px]">chevron_right</span>
+          </button>
+        </div>
+
+        <input
+          type="range"
+          aria-label="날짜 연속 이동 슬라이더"
+          min={0}
+          max={totalSliderDays}
+          step={1}
+          value={currentSliderDay}
+          onChange={handleSliderChange}
+          className="w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-[var(--primary-color)]"
+        />
+
+        <div className="flex justify-between items-center text-[10px] text-gray-500 select-none">
+          <span>{formatFullDate(minDateObj).replace(/-/g, '.')}</span>
+          <span>그래프를 드래그하거나 슬라이더로 날짜 이동</span>
+          <span>오늘</span>
+        </div>
       </div>
     </div>
   );

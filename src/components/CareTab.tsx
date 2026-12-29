@@ -1062,7 +1062,7 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
                   <ReferenceArea y1={0.8} y2={1.3} {...{fill: "#4ade80", fillOpacity: 0.15}} />
                   <ReferenceArea y1={1.3} y2={1.5} {...{fill: "#facc15", fillOpacity: 0.15}} />
                   <ReferenceArea y1={1.5} y2={acwrYAxisMax} {...{fill: "#ef4444", fillOpacity: 0.15}} />
-                  <Line type="monotone" dataKey="acwr" stroke="#8E9AA8" strokeWidth={3} dot={<CustomDot />} activeDot={<CustomActiveDot />} name="ACWR" />
+                  <Line type="monotone" dataKey="acwr" stroke="#8E9AA8" strokeWidth={3} dot={<CustomDot />} activeDot={<CustomActiveDot />} name="ACWR" isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -1114,7 +1114,7 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
                   dx={-10} 
                   width={30}
                 />
-                <Bar dataKey="left" radius={[4, 4, 4, 4]} maxBarSize={16}>
+                <Bar dataKey="left" radius={[4, 4, 4, 4]} maxBarSize={16} isAnimationActive={false}>
                   {
                     gripWindow.gripData.map((entry: any, index: number) => {
                       const isToday = entry.name === "오늘";
@@ -1145,7 +1145,7 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
                     }}
                   />
                 </Bar>
-                <Bar dataKey="right" radius={[4, 4, 4, 4]} maxBarSize={16}>
+                <Bar dataKey="right" radius={[4, 4, 4, 4]} maxBarSize={16} isAnimationActive={false}>
                   {
                     gripWindow.gripData.map((entry: any, index: number) => {
                       const isToday = entry.name === "오늘";
@@ -1215,7 +1215,7 @@ export default function CareTab({ player: rawPlayer, isAgent, onUpdatePlayer }: 
                 <ReferenceArea y1={3.0} y2={6.0} {...{fill: "#ef4444", fillOpacity: 0.15}} />
                 <ReferenceArea y1={6.0} y2={7.0} {...{fill: "#facc15", fillOpacity: 0.12}} />
                 <ReferenceArea y1={7.0} y2={12.0} {...{fill: "#4ade80", fillOpacity: 0.15}} />
-                <Line type="monotone" dataKey="sleepDuration" connectNulls={true} stroke="#8E9AA8" strokeWidth={3} dot={<SleepCustomDot />} activeDot={<SleepCustomActiveDot />} name="수면 시간" />
+                <Line type="monotone" dataKey="sleepDuration" connectNulls={true} stroke="#8E9AA8" strokeWidth={3} dot={<SleepCustomDot />} activeDot={<SleepCustomActiveDot />} name="수면 시간" isAnimationActive={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>
